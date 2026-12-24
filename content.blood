@@ -1,0 +1,38 @@
+namespace modmenu
+
+// Declarative content definitions harvested by `marrow fuse --compile`.
+// Registers `key.modmenu.open_menu` (unbound by default, `minecraft:misc`
+// category) in `TBL_KEYBIND`. Live `Options.keyMappings` wiring and
+// `Input.keybind_consume_click` await Marrow core `GAP-MM-05`.
+
+/// Canonical Mod Menu mod identifier and Minecraft resource namespace.
+pub const MOD_ID: str = "modmenu"
+/// Keybind path registered under `modmenu` in `TBL_KEYBIND`.
+pub const KEYBIND_OPEN_MENU_PATH: str = "open_menu"
+/// Full namespaced keybind identifier (`modmenu:open_menu`).
+pub const KEYBIND_OPEN_MENU_ID: str = "modmenu:open_menu"
+/// Upstream translation key for the open-menu keybind.
+pub const KEYBIND_OPEN_MENU_LANG: str = "key.modmenu.open_menu"
+/// Vanilla `KeyMapping.Category.MISC` identifier matching upstream `ModMenuEventHandler`.
+pub const KEYBIND_CATEGORY_MISC: str = "minecraft:misc"
+
+/// Returns the `xxh64` lookup hash for `modmenu:open_menu`.
+@budget(max_heap_allocs: 0)
+pub fn keybind_open_menu_hash() -> u64 {
+    prim.id_hash_full(KEYBIND_OPEN_MENU_ID)
+}
+
+/// Registers Mod Menu's unbound `open_menu` keybind in `pack` (`TBL_KEYBIND`).
+pub fn register_content(mut pack: content.ContentPackBuilder) {
+    let def: content.KeybindDef = content.KeybindDef {
+        id_hash: 0u64
+        name_off: 0u32
+        name_len: 0u32
+        category_off: 0u32
+        category_len: 0u32
+        default_key: 0u16
+        mod_mask: 0u16
+        context: content.KEYCTX_INGAME
+    }
+    pack.add_keybind(MOD_ID, KEYBIND_OPEN_MENU_PATH, KEYBIND_CATEGORY_MISC, def)
+}

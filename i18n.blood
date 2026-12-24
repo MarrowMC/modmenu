@@ -1,0 +1,795 @@
+namespace modmenu
+
+// Localization loader and formatters backed by `marrow.Assets.localize` with
+// complete built-in English fallbacks so zero raw translation keys are ever shown.
+// Active non-English locale and vanilla `Language.getInstance()` fallback await
+// Marrow core `GAP-MM-07` (shared with `GAP-TOP-07`).
+
+priv const LOC_MAX_BYTES: u64 = 2048u64
+
+/// Looks up `key` in `marrow.Assets.localize`, returning `.None` on miss or invalid UTF-8.
+pub fn localize_opt(key: str) -> Option<str> needs { marrow.Assets } {
+    if key.is_empty() {
+        return .None
+    }
+    let h: u64 = std.hash.xxh64(key, 0u64)
+    let small: [u8; 256] = [0u8; 256]
+    let total: u32 = marrow.Assets.localize(h, mut small)
+    if total == 0u32 {
+        return .None
+    }
+    let tu: u64 = total.to_u64()
+    if tu <= 256u64 {
+        return try {
+            .Some(std.text.from_utf8_slice(small[0u64..tu])?)
+        } catch {
+            std.Malformed { .. } => .None,
+        }
+    }
+    if tu > LOC_MAX_BYTES {
+        return .None
+    }
+    let buf: Vec<u8> = Vec.filled<u8>(tu, 0u8)
+    let got: u32 = marrow.Assets.localize(h, mut buf.view_of_mut())
+    if got == 0u32 || got.to_u64() > tu {
+        return .None
+    }
+    try {
+        .Some(std.text.from_utf8_slice(buf.view_of()[0u64..got.to_u64()])?)
+    } catch {
+        std.Malformed { .. } => .None,
+    }
+}
+
+/// Looks up `key` in `marrow.Assets.localize`, returning `fallback` when absent or malformed.
+pub fn localize_or(key: str, fallback: str) -> str needs { marrow.Assets } {
+    match localize_opt(key) {
+        .Some(v) => v,
+        .None => fallback.clone(),
+    }
+}
+
+/// Replaces `%s` or `%1$s` in `template` with `a0` (and `%%` with `%`).
+pub fn format_1(template: str, a0: str) -> str {
+    format_2(template, a0, "")
+}
+
+/// Replaces positional `%1$s`/`%2$s` and sequential `%s` placeholders in `template`.
+pub fn format_2(template: str, a0: str, a1: str) -> str {
+    let raw: [u8] = template
+    let n: u64 = raw.len()
+    let out: std.bytes.Bytes = std.bytes.Bytes.with_capacity(n + a0.len() + a1.len())
+    let seq: u32 = 0u32
+    let i: u64 = 0u64
+    while i < n {
+        if raw[i] == '%' && i + 1u64 < n {
+            let nx: u8 = raw[i + 1u64]
+            if nx == '%' {
+                out.push_byte('%')
+                i += 2u64
+                continue
+            }
+            if nx == 's' || nx == 'd' {
+                if seq == 0u32 {
+                    out.push_str(a0)
+                } else {
+                    out.push_str(a1)
+                }
+                seq += 1u32
+                i += 2u64
+                continue
+            }
+            if (nx == '1' || nx == '2') && i + 3u64 < n && raw[i + 2u64] == '$' && (raw[i + 3u64] == 's' || raw[i + 3u64] == 'd') {
+                if nx == '1' {
+                    out.push_str(a0)
+                } else {
+                    out.push_str(a1)
+                }
+                i += 4u64
+                continue
+            }
+        }
+        out.push_byte(raw[i])
+        i += 1u64
+    }
+    try { out.to_str()? } catch { std.Malformed { .. } => template.clone() }
+}
+
+/// Cached localized UI strings for `ModsScreen` and `ModMenuOptionsScreen`.
+pub struct Labels {
+    /// `modmenu.title`
+    pub title: str
+    /// `modmenu.options`
+    pub options_title: str
+    /// `modmenu.search`
+    pub search: str
+    /// `modmenu.toggleFilterOptions`
+    pub toggle_filters: str
+    /// `modmenu.configure`
+    pub configure: str
+    /// `modmenu.configure.error`
+    pub configure_error: str
+    /// `modmenu.website`
+    pub website: str
+    /// `modmenu.issues`
+    pub issues: str
+    /// `menu.sendFeedback`
+    pub send_feedback: str
+    /// `menu.reportBugs`
+    pub report_bugs: str
+    /// `modmenu.modsFolder`
+    pub mods_folder: str
+    /// `gui.done`
+    pub done: str
+    /// `modmenu.options.reset`
+    pub reset_defaults: str
+    /// `modmenu.modIdToolTip`
+    pub mod_id_tooltip: str
+    /// `modmenu.authorPrefix`
+    pub author_prefix: str
+    /// `modmenu.dropInfo.line1`
+    pub drop_info_1: str
+    /// `modmenu.dropInfo.line2`
+    pub drop_info_2: str
+    /// `modmenu.links`
+    pub links: str
+    /// `modmenu.source`
+    pub source: str
+    /// `modmenu.license`
+    pub license: str
+    /// `modmenu.credits`
+    pub credits: str
+    /// `modmenu.viewCredits`
+    pub view_credits: str
+    /// `modmenu.permissions`
+    pub permissions: str
+    /// `modmenu.permissions.none`
+    pub permissions_none: str
+    /// `modmenu.dependencies`
+    pub dependencies: str
+    /// `modmenu.optionalDependencies`
+    pub optional_dependencies: str
+    /// `modmenu.breaks`
+    pub breaks: str
+    /// `modmenu.provides`
+    pub provides: str
+    /// `modmenu.hasUpdate`
+    pub has_update: str
+    /// `modmenu.experimental`
+    pub experimental: str
+    /// `modmenu.childHasUpdate`
+    pub child_has_update: str
+    /// `modmenu.updateText`
+    pub update_text: str
+    /// `modmenu.updateText.nonNumerical`
+    pub update_text_non_num: str
+    /// `modmenu.downloadLink`
+    pub download_link: str
+    /// `modmenu.status.quarantined`
+    pub status_quarantined: str
+    /// `modmenu.status.disabled`
+    pub status_disabled: str
+    /// `modmenu.status.traps`
+    pub status_traps: str
+    /// `modmenu.link.modal.title`
+    pub link_modal_title: str
+    /// `modmenu.link.modal.note`
+    pub link_modal_note: str
+    /// `modmenu.link.modal.copy`
+    pub link_modal_copy: str
+    /// `modmenu.link.modal.cancel`
+    pub link_modal_cancel: str
+    /// `modmenu.link.copied`
+    pub link_copied: str
+    /// `modmenu.link.invalid`
+    pub link_invalid: str
+    /// `modmenu.folder.unavailable`
+    pub folder_unavailable: str
+    /// `modmenu.credits.unavailable`
+    pub credits_unavailable: str
+    /// `modmenu.meta.partialNote`
+    pub partial_note: str
+    /// `modmenu.update.offlineNote`
+    pub update_offline_note: str
+    /// `modmenu.empty`
+    pub empty_list: str
+    /// `modmenu.loaded`
+    pub loaded: str
+    /// `modmenu.loaded.short`
+    pub loaded_short: str
+    /// `modmenu.loaded.69.secret`
+    pub loaded_69: str
+    /// `modmenu.loaded.420.secret`
+    pub loaded_420: str
+    /// `modmenu.mods.n`
+    pub mods_n: str
+    /// `modmenu.mods.1`
+    pub mods_1: str
+    /// `modmenu.mods.69.secret`
+    pub mods_69: str
+    /// `modmenu.mods.420.secret`
+    pub mods_420: str
+    /// `modmenu.showingMods.n`
+    pub showing_mods_n: str
+    /// `modmenu.showingMods.1`
+    pub showing_mods_1: str
+    /// `modmenu.showingLibraries.n`
+    pub showing_libs_n: str
+    /// `modmenu.showingLibraries.1`
+    pub showing_libs_1: str
+    /// `modmenu.showingModsLibraries.n.n`
+    pub showing_both_nn: str
+    /// `modmenu.showingModsLibraries.n.1`
+    pub showing_both_n1: str
+    /// `modmenu.showingModsLibraries.1.n`
+    pub showing_both_1n: str
+    /// `modmenu.showingModsLibraries.1.1`
+    pub showing_both_11: str
+    /// Badge labels.
+    pub badge_library: str
+    /// Badge label: Client.
+    pub badge_client: str
+    /// Badge label: Server.
+    pub badge_server: str
+    /// Badge label: Deprecated.
+    pub badge_deprecated: str
+    /// Badge label: Modpack.
+    pub badge_modpack: str
+    /// Badge label: Minecraft.
+    pub badge_minecraft: str
+    /// Badge label: Marrow.
+    pub badge_marrow: str
+    /// Badge label: Quarantined.
+    pub badge_quarantined: str
+    /// Badge label: Sideloaded.
+    pub badge_sideloaded: str
+    /// Search terms: library.
+    pub st_library: str
+    /// Search terms: modpack.
+    pub st_modpack: str
+    /// Search terms: deprecated.
+    pub st_deprecated: str
+    /// Search terms: clientside.
+    pub st_clientside: str
+    /// Search terms: serverside.
+    pub st_serverside: str
+    /// Search terms: marrow.
+    pub st_marrow: str
+    /// Search terms: quarantined.
+    pub st_quarantined: str
+    /// Search terms: sideloaded.
+    pub st_sideloaded: str
+    /// Search terms: configurable.
+    pub st_configurable: str
+    /// Search terms: hasUpdate.
+    pub st_has_update: str
+    /// Option label: sorting.
+    pub opt_sorting: str
+    /// Option value: ascending.
+    pub opt_sort_asc: str
+    /// Option value: descending.
+    pub opt_sort_desc: str
+    /// Option value: has_update.
+    pub opt_sort_upd: str
+    /// Option label: show_libraries.
+    pub opt_show_libs: str
+    /// Option value: show_libraries.true.
+    pub opt_libs_true: str
+    /// Option value: show_libraries.false.
+    pub opt_libs_false: str
+    /// Option value: show_libraries.with_config.
+    pub opt_libs_cfg: str
+    /// Option label: count_libraries.
+    pub opt_count_libs: str
+    /// Option label: count_children.
+    pub opt_count_children: str
+    /// Option label: count_hidden_mods.
+    pub opt_count_hidden: str
+    /// Shared value: Counted.
+    pub val_counted: str
+    /// Shared value: Not Counted.
+    pub val_not_counted: str
+    /// Option label: compact_list.
+    pub opt_compact: str
+    /// Option value: Compact.
+    pub val_compact: str
+    /// Option value: Standard.
+    pub val_standard: str
+    /// Option label: mods_button_style.
+    pub opt_title_style: str
+    /// Option value: classic.
+    pub val_ts_classic: str
+    /// Option value: replace_realms.
+    pub val_ts_replace: str
+    /// Option value: shrink.
+    pub val_ts_shrink: str
+    /// Option value: icon.
+    pub val_ts_icon: str
+    /// Option label: game_menu_button_style.
+    pub opt_game_style: str
+    /// Option value: insert.
+    pub val_gs_insert: str
+    /// Option value: icon.
+    pub val_gs_icon: str
+    /// Option label: mod_count_location.
+    pub opt_count_loc: str
+    /// Option value: title_screen.
+    pub val_cl_title: str
+    /// Option value: mods_button.
+    pub val_cl_button: str
+    /// Option value: title_screen_and_mods_button.
+    pub val_cl_both: str
+    /// Option value: none.
+    pub val_cl_none: str
+    /// Option label: hide_mod_links.
+    pub opt_hide_links: str
+    /// Option label: hide_mod_license.
+    pub opt_hide_license: str
+    /// Option label: hide_badges.
+    pub opt_hide_badges: str
+    /// Option label: hide_mod_credits.
+    pub opt_hide_credits: str
+    /// Shared value: Hidden.
+    pub val_hidden: str
+    /// Shared value: Shown.
+    pub val_shown: str
+    /// Option label: easter_eggs.
+    pub opt_easter_eggs: str
+    /// Option label: random_java_colors.
+    pub opt_java_colors: str
+    /// Option value: Vendor.
+    pub val_java_vendor: str
+    /// Option value: Always Red.
+    pub val_java_red: str
+    /// Option label: translate_names.
+    pub opt_tr_names: str
+    /// Option label: translate_descriptions.
+    pub opt_tr_descs: str
+    /// Shared value: Localized.
+    pub val_localized: str
+    /// Shared value: Not Localized.
+    pub val_not_localized: str
+    /// Option label: update_checker.
+    pub opt_update_checker: str
+    /// Option label: button_update_badge.
+    pub opt_button_badge: str
+    /// Option label: update_channel.
+    pub opt_update_channel: str
+    /// Option value: alpha.
+    pub val_ch_alpha: str
+    /// Option value: beta.
+    pub val_ch_beta: str
+    /// Option value: release.
+    pub val_ch_release: str
+    /// Option label: quick_configure.
+    pub opt_quick_cfg: str
+    /// Shared value: Enabled.
+    pub val_enabled: str
+    /// Shared value: Disabled.
+    pub val_disabled: str
+}
+
+/// Returns built-in English `Labels` matching `assets/modmenu/lang/en_us.json`.
+pub fn labels_default() -> Labels {
+    Labels {
+        title: "Mods"
+        options_title: "Mod Menu Options"
+        search: "Search for mods"
+        toggle_filters: "Toggle Filter Options"
+        configure: "Configure..."
+        configure_error: "Failed to load config screen for '%s'\nReport to '%s', not Mod Menu"
+        website: "Website"
+        issues: "Issues"
+        send_feedback: "Send Feedback"
+        report_bugs: "Report Bugs"
+        mods_folder: "Open Mods Folder"
+        done: "Done"
+        reset_defaults: "Reset Defaults"
+        mod_id_tooltip: "Mod ID: %s"
+        author_prefix: "By %s"
+        drop_info_1: "Drag and drop files into"
+        drop_info_2: "this window to add mods"
+        links: "Links:"
+        source: "Source"
+        license: "License:"
+        credits: "Credits:"
+        view_credits: "View Credits"
+        permissions: "Permissions:"
+        permissions_none: "None (pure, no capabilities)"
+        dependencies: "Dependencies:"
+        optional_dependencies: "Optional Dependencies:"
+        breaks: "Incompatible With:"
+        provides: "Provides:"
+        has_update: "An update is available:"
+        experimental: "(Mod Menu update checker is experimental!)"
+        child_has_update: "A child of this mod has an update available."
+        update_text: "v%s on %s"
+        update_text_non_num: "%s on %s"
+        download_link: "Download"
+        status_quarantined: "Quarantined after runtime traps (%s recorded)."
+        status_disabled: "Disabled in the Marrow runtime."
+        status_traps: "Runtime traps recorded: %s"
+        link_modal_title: "External Link"
+        link_modal_note: "Direct browser opening awaits Marrow Core confirmation dialog support. Copy the address below to open it yourself."
+        link_modal_copy: "Copy Link"
+        link_modal_cancel: "Cancel"
+        link_copied: "Copied link to clipboard."
+        link_invalid: "Blocked unsafe or malformed link."
+        folder_unavailable: "Opening the mods folder directly awaits Marrow Core safe-folder support."
+        credits_unavailable: "Opening vanilla Credits awaits Marrow Core screen-stack support."
+        partial_note: "Slot metadata only (SDK 0.3.6)"
+        update_offline_note: "Update checks stay offline until Marrow Core exposes host-cached registry metadata (no direct internet access)."
+        empty_list: "No matching mods found."
+        loaded: "(%s Loaded)"
+        loaded_short: "(%s)"
+        loaded_69: "(%s Loaded...nice)"
+        loaded_420: "(%s Loaded...blaze it)"
+        mods_n: " (%s Mods)"
+        mods_1: " (%s Mod)"
+        mods_69: " (%s Mods...nice)"
+        mods_420: " (%s Mods...blaze it)"
+        showing_mods_n: "Showing %s mods"
+        showing_mods_1: "Showing %s mod"
+        showing_libs_n: "Showing %s libraries"
+        showing_libs_1: "Showing %s library"
+        showing_both_nn: "Showing %s mods and %s libraries"
+        showing_both_n1: "Showing %s mods and %s library"
+        showing_both_1n: "Showing %s mod and %s libraries"
+        showing_both_11: "Showing %s mod and %s library"
+        badge_library: "Library"
+        badge_client: "Client"
+        badge_server: "Server"
+        badge_deprecated: "Deprecated"
+        badge_modpack: "Modpack"
+        badge_minecraft: "Minecraft"
+        badge_marrow: "Marrow"
+        badge_quarantined: "Quarantined"
+        badge_sideloaded: "Sideloaded"
+        st_library: "api library"
+        st_modpack: "modpack pack"
+        st_deprecated: "deprecated outdated old"
+        st_clientside: "clientside gameside"
+        st_serverside: "serverside server dedicated"
+        st_marrow: "marrow loader runtime blood"
+        st_quarantined: "quarantined trapped crashed error"
+        st_sideloaded: "sideloaded external local"
+        st_configurable: "configurations configs configures configurable options settings"
+        st_has_update: "updates version"
+        opt_sorting: "Sort"
+        opt_sort_asc: "A-Z"
+        opt_sort_desc: "Z-A"
+        opt_sort_upd: "Has Update"
+        opt_show_libs: "Libraries"
+        opt_libs_true: "Shown"
+        opt_libs_false: "Hidden"
+        opt_libs_cfg: "With Config"
+        opt_count_libs: "Libraries"
+        opt_count_children: "Children"
+        opt_count_hidden: "Hidden Mods"
+        val_counted: "Counted"
+        val_not_counted: "Not Counted"
+        opt_compact: "List"
+        val_compact: "Compact"
+        val_standard: "Standard"
+        opt_title_style: "Title Screen"
+        val_ts_classic: "Below Realms"
+        val_ts_replace: "Replace Realms"
+        val_ts_shrink: "Adjacent"
+        val_ts_icon: "Icon"
+        opt_game_style: "Game Menu"
+        val_gs_insert: "Insert"
+        val_gs_icon: "Icon"
+        opt_count_loc: "Mod Count"
+        val_cl_title: "Title Corner"
+        val_cl_button: "Mods Button"
+        val_cl_both: "Both"
+        val_cl_none: "Neither"
+        opt_hide_links: "Mod Links"
+        opt_hide_license: "Mod License"
+        opt_hide_badges: "Mod Badges"
+        opt_hide_credits: "Mod Credits"
+        val_hidden: "Hidden"
+        val_shown: "Shown"
+        opt_easter_eggs: "Easter Eggs"
+        opt_java_colors: "Java Color"
+        val_java_vendor: "Vendor"
+        val_java_red: "Always Red"
+        opt_tr_names: "Names"
+        opt_tr_descs: "Descriptions"
+        val_localized: "Localized"
+        val_not_localized: "Not Localized"
+        opt_update_checker: "Update Checker"
+        opt_button_badge: "Update Indicator"
+        opt_update_channel: "Update Channel"
+        val_ch_alpha: "All"
+        val_ch_beta: "Release & Beta"
+        val_ch_release: "Release"
+        opt_quick_cfg: "Quick Configure"
+        val_enabled: "Enabled"
+        val_disabled: "Disabled"
+    }
+}
+
+/// Loads localized `Labels` from `marrow.Assets.localize`, keeping English fallbacks for missing keys.
+pub fn labels_load() -> Labels needs { marrow.Assets } {
+    let d: Labels = labels_default()
+    Labels {
+        title: localize_or("modmenu.title", d.title)
+        options_title: localize_or("modmenu.options", d.options_title)
+        search: localize_or("modmenu.search", d.search)
+        toggle_filters: localize_or("modmenu.toggleFilterOptions", d.toggle_filters)
+        configure: localize_or("modmenu.configure", d.configure)
+        configure_error: localize_or("modmenu.configure.error", d.configure_error)
+        website: localize_or("modmenu.website", d.website)
+        issues: localize_or("modmenu.issues", d.issues)
+        send_feedback: localize_or("menu.sendFeedback", d.send_feedback)
+        report_bugs: localize_or("menu.reportBugs", d.report_bugs)
+        mods_folder: localize_or("modmenu.modsFolder", d.mods_folder)
+        done: localize_or("gui.done", d.done)
+        reset_defaults: localize_or("modmenu.options.reset", d.reset_defaults)
+        mod_id_tooltip: localize_or("modmenu.modIdToolTip", d.mod_id_tooltip)
+        author_prefix: localize_or("modmenu.authorPrefix", d.author_prefix)
+        drop_info_1: localize_or("modmenu.dropInfo.line1", d.drop_info_1)
+        drop_info_2: localize_or("modmenu.dropInfo.line2", d.drop_info_2)
+        links: localize_or("modmenu.links", d.links)
+        source: localize_or("modmenu.source", d.source)
+        license: localize_or("modmenu.license", d.license)
+        credits: localize_or("modmenu.credits", d.credits)
+        view_credits: localize_or("modmenu.viewCredits", d.view_credits)
+        permissions: localize_or("modmenu.permissions", d.permissions)
+        permissions_none: localize_or("modmenu.permissions.none", d.permissions_none)
+        dependencies: localize_or("modmenu.dependencies", d.dependencies)
+        optional_dependencies: localize_or("modmenu.optionalDependencies", d.optional_dependencies)
+        breaks: localize_or("modmenu.breaks", d.breaks)
+        provides: localize_or("modmenu.provides", d.provides)
+        has_update: localize_or("modmenu.hasUpdate", d.has_update)
+        experimental: localize_or("modmenu.experimental", d.experimental)
+        child_has_update: localize_or("modmenu.childHasUpdate", d.child_has_update)
+        update_text: localize_or("modmenu.updateText", d.update_text)
+        update_text_non_num: localize_or("modmenu.updateText.nonNumerical", d.update_text_non_num)
+        download_link: localize_or("modmenu.downloadLink", d.download_link)
+        status_quarantined: localize_or("modmenu.status.quarantined", d.status_quarantined)
+        status_disabled: localize_or("modmenu.status.disabled", d.status_disabled)
+        status_traps: localize_or("modmenu.status.traps", d.status_traps)
+        link_modal_title: localize_or("modmenu.link.modal.title", d.link_modal_title)
+        link_modal_note: localize_or("modmenu.link.modal.note", d.link_modal_note)
+        link_modal_copy: localize_or("modmenu.link.modal.copy", d.link_modal_copy)
+        link_modal_cancel: localize_or("modmenu.link.modal.cancel", d.link_modal_cancel)
+        link_copied: localize_or("modmenu.link.copied", d.link_copied)
+        link_invalid: localize_or("modmenu.link.invalid", d.link_invalid)
+        folder_unavailable: localize_or("modmenu.folder.unavailable", d.folder_unavailable)
+        credits_unavailable: localize_or("modmenu.credits.unavailable", d.credits_unavailable)
+        partial_note: localize_or("modmenu.meta.partialNote", d.partial_note)
+        update_offline_note: localize_or("modmenu.update.offlineNote", d.update_offline_note)
+        empty_list: localize_or("modmenu.empty", d.empty_list)
+        loaded: localize_or("modmenu.loaded", d.loaded)
+        loaded_short: localize_or("modmenu.loaded.short", d.loaded_short)
+        loaded_69: localize_or("modmenu.loaded.69.secret", d.loaded_69)
+        loaded_420: localize_or("modmenu.loaded.420.secret", d.loaded_420)
+        mods_n: localize_or("modmenu.mods.n", d.mods_n)
+        mods_1: localize_or("modmenu.mods.1", d.mods_1)
+        mods_69: localize_or("modmenu.mods.69.secret", d.mods_69)
+        mods_420: localize_or("modmenu.mods.420.secret", d.mods_420)
+        showing_mods_n: localize_or("modmenu.showingMods.n", d.showing_mods_n)
+        showing_mods_1: localize_or("modmenu.showingMods.1", d.showing_mods_1)
+        showing_libs_n: localize_or("modmenu.showingLibraries.n", d.showing_libs_n)
+        showing_libs_1: localize_or("modmenu.showingLibraries.1", d.showing_libs_1)
+        showing_both_nn: localize_or("modmenu.showingModsLibraries.n.n", d.showing_both_nn)
+        showing_both_n1: localize_or("modmenu.showingModsLibraries.n.1", d.showing_both_n1)
+        showing_both_1n: localize_or("modmenu.showingModsLibraries.1.n", d.showing_both_1n)
+        showing_both_11: localize_or("modmenu.showingModsLibraries.1.1", d.showing_both_11)
+        badge_library: localize_or("modmenu.badge.library", d.badge_library)
+        badge_client: localize_or("modmenu.badge.clientsideOnly", d.badge_client)
+        badge_server: localize_or("modmenu.badge.serverOnly", d.badge_server)
+        badge_deprecated: localize_or("modmenu.badge.deprecated", d.badge_deprecated)
+        badge_modpack: localize_or("modmenu.badge.modpack", d.badge_modpack)
+        badge_minecraft: localize_or("modmenu.badge.minecraft", d.badge_minecraft)
+        badge_marrow: localize_or("modmenu.badge.marrow", d.badge_marrow)
+        badge_quarantined: localize_or("modmenu.badge.quarantined", d.badge_quarantined)
+        badge_sideloaded: localize_or("modmenu.badge.sideloaded", d.badge_sideloaded)
+        st_library: localize_or("modmenu.searchTerms.library", d.st_library)
+        st_modpack: localize_or("modmenu.searchTerms.modpack", d.st_modpack)
+        st_deprecated: localize_or("modmenu.searchTerms.deprecated", d.st_deprecated)
+        st_clientside: localize_or("modmenu.searchTerms.clientside", d.st_clientside)
+        st_serverside: localize_or("modmenu.searchTerms.serverside", d.st_serverside)
+        st_marrow: localize_or("modmenu.searchTerms.marrow", d.st_marrow)
+        st_quarantined: localize_or("modmenu.searchTerms.quarantined", d.st_quarantined)
+        st_sideloaded: localize_or("modmenu.searchTerms.sideloaded", d.st_sideloaded)
+        st_configurable: localize_or("modmenu.searchTerms.configurable", d.st_configurable)
+        st_has_update: localize_or("modmenu.searchTerms.hasUpdate", d.st_has_update)
+        opt_sorting: localize_or("option.modmenu.sorting", d.opt_sorting)
+        opt_sort_asc: localize_or("option.modmenu.sorting.ascending", d.opt_sort_asc)
+        opt_sort_desc: localize_or("option.modmenu.sorting.descending", d.opt_sort_desc)
+        opt_sort_upd: localize_or("option.modmenu.sorting.has_update", d.opt_sort_upd)
+        opt_show_libs: localize_or("option.modmenu.show_libraries", d.opt_show_libs)
+        opt_libs_true: localize_or("option.modmenu.show_libraries.true", d.opt_libs_true)
+        opt_libs_false: localize_or("option.modmenu.show_libraries.false", d.opt_libs_false)
+        opt_libs_cfg: localize_or("option.modmenu.show_libraries.with_config", d.opt_libs_cfg)
+        opt_count_libs: localize_or("option.modmenu.count_libraries", d.opt_count_libs)
+        opt_count_children: localize_or("option.modmenu.count_children", d.opt_count_children)
+        opt_count_hidden: localize_or("option.modmenu.count_hidden_mods", d.opt_count_hidden)
+        val_counted: localize_or("option.modmenu.count_libraries.true", d.val_counted)
+        val_not_counted: localize_or("option.modmenu.count_libraries.false", d.val_not_counted)
+        opt_compact: localize_or("option.modmenu.compact_list", d.opt_compact)
+        val_compact: localize_or("option.modmenu.compact_list.true", d.val_compact)
+        val_standard: localize_or("option.modmenu.compact_list.false", d.val_standard)
+        opt_title_style: localize_or("option.modmenu.mods_button_style", d.opt_title_style)
+        val_ts_classic: localize_or("option.modmenu.mods_button_style.classic", d.val_ts_classic)
+        val_ts_replace: localize_or("option.modmenu.mods_button_style.replace_realms", d.val_ts_replace)
+        val_ts_shrink: localize_or("option.modmenu.mods_button_style.shrink", d.val_ts_shrink)
+        val_ts_icon: localize_or("option.modmenu.mods_button_style.icon", d.val_ts_icon)
+        opt_game_style: localize_or("option.modmenu.game_menu_button_style", d.opt_game_style)
+        val_gs_insert: localize_or("option.modmenu.game_menu_button_style.insert", d.val_gs_insert)
+        val_gs_icon: localize_or("option.modmenu.game_menu_button_style.icon", d.val_gs_icon)
+        opt_count_loc: localize_or("option.modmenu.mod_count_location", d.opt_count_loc)
+        val_cl_title: localize_or("option.modmenu.mod_count_location.title_screen", d.val_cl_title)
+        val_cl_button: localize_or("option.modmenu.mod_count_location.mods_button", d.val_cl_button)
+        val_cl_both: localize_or("option.modmenu.mod_count_location.title_screen_and_mods_button", d.val_cl_both)
+        val_cl_none: localize_or("option.modmenu.mod_count_location.none", d.val_cl_none)
+        opt_hide_links: localize_or("option.modmenu.hide_mod_links", d.opt_hide_links)
+        opt_hide_license: localize_or("option.modmenu.hide_mod_license", d.opt_hide_license)
+        opt_hide_badges: localize_or("option.modmenu.hide_badges", d.opt_hide_badges)
+        opt_hide_credits: localize_or("option.modmenu.hide_mod_credits", d.opt_hide_credits)
+        val_hidden: localize_or("option.modmenu.hide_badges.true", d.val_hidden)
+        val_shown: localize_or("option.modmenu.hide_badges.false", d.val_shown)
+        opt_easter_eggs: localize_or("option.modmenu.easter_eggs", d.opt_easter_eggs)
+        opt_java_colors: localize_or("option.modmenu.random_java_colors", d.opt_java_colors)
+        val_java_vendor: localize_or("option.modmenu.random_java_colors.true", d.val_java_vendor)
+        val_java_red: localize_or("option.modmenu.random_java_colors.false", d.val_java_red)
+        opt_tr_names: localize_or("option.modmenu.translate_names", d.opt_tr_names)
+        opt_tr_descs: localize_or("option.modmenu.translate_descriptions", d.opt_tr_descs)
+        val_localized: localize_or("option.modmenu.translate_names.true", d.val_localized)
+        val_not_localized: localize_or("option.modmenu.translate_names.false", d.val_not_localized)
+        opt_update_checker: localize_or("option.modmenu.update_checker", d.opt_update_checker)
+        opt_button_badge: localize_or("option.modmenu.button_update_badge", d.opt_button_badge)
+        opt_update_channel: localize_or("option.modmenu.update_channel", d.opt_update_channel)
+        val_ch_alpha: localize_or("option.modmenu.update_channel.alpha", d.val_ch_alpha)
+        val_ch_beta: localize_or("option.modmenu.update_channel.beta", d.val_ch_beta)
+        val_ch_release: localize_or("option.modmenu.update_channel.release", d.val_ch_release)
+        opt_quick_cfg: localize_or("option.modmenu.quick_configure", d.opt_quick_cfg)
+        val_enabled: localize_or("option.modmenu.quick_configure.true", d.val_enabled)
+        val_disabled: localize_or("option.modmenu.quick_configure.false", d.val_disabled)
+    }
+}
+
+/// Returns the cached localized display label for `badge`.
+pub fn badge_label(lbl: Labels, badge: Badge) -> str {
+    match badge {
+        .Library => lbl.badge_library.clone(),
+        .Client => lbl.badge_client.clone(),
+        .Server => lbl.badge_server.clone(),
+        .Deprecated => lbl.badge_deprecated.clone(),
+        .Modpack => lbl.badge_modpack.clone(),
+        .Minecraft => lbl.badge_minecraft.clone(),
+        .Marrow => lbl.badge_marrow.clone(),
+        .Quarantined => lbl.badge_quarantined.clone(),
+        .Sideloaded => lbl.badge_sideloaded.clone(),
+    }
+}
+
+/// Returns the built-in English fallback for all 23 upstream `modmenu.<link>` keys.
+@budget(max_heap_allocs: 0)
+pub fn builtin_link_fallback(key: str) -> str {
+    if key == "modmenu.source" { "Source" }
+    else if key == "modmenu.website" { "Website" }
+    else if key == "modmenu.issues" { "Issues" }
+    else if key == "modmenu.bluesky" { "Bluesky" }
+    else if key == "modmenu.buymeacoffee" { "Buy Me a Coffee" }
+    else if key == "modmenu.coindrop" { "Coindrop" }
+    else if key == "modmenu.crowdin" { "Crowdin" }
+    else if key == "modmenu.curseforge" { "CurseForge" }
+    else if key == "modmenu.discord" { "Discord" }
+    else if key == "modmenu.donate" { "Donate" }
+    else if key == "modmenu.flattr" { "Flattr" }
+    else if key == "modmenu.github_releases" { "GitHub Releases" }
+    else if key == "modmenu.github_sponsors" { "GitHub Sponsors" }
+    else if key == "modmenu.kofi" { "Ko-fi" }
+    else if key == "modmenu.liberapay" { "Liberapay" }
+    else if key == "modmenu.mastodon" { "Mastodon" }
+    else if key == "modmenu.modrinth" { "Modrinth" }
+    else if key == "modmenu.opencollective" { "Open Collective" }
+    else if key == "modmenu.patreon" { "Patreon" }
+    else if key == "modmenu.paypal" { "PayPal" }
+    else if key == "modmenu.reddit" { "Reddit" }
+    else if key == "modmenu.twitch" { "Twitch" }
+    else if key == "modmenu.wiki" { "Wiki" }
+    else if key == "modmenu.twitter" { "X (Twitter)" }
+    else if key == "modmenu.youtube" { "YouTube" }
+    else { "" }
+}
+
+/// Resolves a link key to a human-readable label via `Assets.localize`, upstream fallbacks, or the key itself.
+pub fn resolve_link_label(key: str) -> str needs { marrow.Assets } {
+    if localize_opt(key) is .Some(v) {
+        return v
+    }
+    let fb: str = builtin_link_fallback(key)
+    if !fb.is_empty() {
+        return fb.clone()
+    }
+    key.clone()
+}
+
+/// Formats a credits role heading matching upstream `DescriptionListWidget.creditsRoleText`.
+pub fn resolve_credits_role_label(role: str) -> str needs { marrow.Assets } {
+    let raw: [u8] = role
+    let kb: std.bytes.Bytes = std.bytes.Bytes.with_capacity(21u64 + raw.len())
+    kb.push_str("modmenu.credits.role.")
+    let i: u64 = 0u64
+    while i < raw.len() {
+        let c: u8 = raw[i]
+        if c == ' ' || c == '-' {
+            kb.push_byte('_')
+        } else {
+            kb.push_byte(ascii_lower_byte(c))
+        }
+        i += 1u64
+    }
+    let key: str = try { kb.to_str()? } catch { std.Malformed { .. } => "" }
+    let fallback: str = if role.ends_with("r") { "${role}s" } else { role.clone() }
+    let base: str = if key.is_empty() { fallback } else { localize_or(key, fallback) }
+    "${base}:"
+}
+
+/// Formats a `Sort: <value>` button label.
+pub fn sorting_button_text(lbl: Labels, s: Sorting) -> str {
+    let v: str = match s {
+        .Ascending => lbl.opt_sort_asc.clone(),
+        .Descending => lbl.opt_sort_desc.clone(),
+        .HasUpdate => lbl.opt_sort_upd.clone(),
+    }
+    "${lbl.opt_sorting}: $v"
+}
+
+/// Formats a `Libraries: <value>` button label.
+pub fn libraries_button_text(lbl: Labels, vis: LibraryVisibility) -> str {
+    let v: str = match vis {
+        .False => lbl.opt_libs_false.clone(),
+        .WithConfig => lbl.opt_libs_cfg.clone(),
+        .True => lbl.opt_libs_true.clone(),
+    }
+    "${lbl.opt_show_libs}: $v"
+}
+
+/// Applies `modmenu.nameTranslation.<id>`, `summaryTranslation.<id>`, and
+/// `descriptionTranslation.<id>` to `m`, honoring `cfg.translate_names` and
+/// `cfg.translate_descriptions` (always translating `minecraft`, `java`, and `marrow`).
+pub fn localize_mod_record(mut m: ModRecord, cfg: Config) needs { marrow.Assets } {
+    let always: bool = m.id == "minecraft" || m.id == "java" || m.id == "marrow"
+    if always || cfg.translate_names {
+        let nk: str = "modmenu.nameTranslation.${m.id}"
+        m.translated_name = localize_or(nk, m.name)
+    } else {
+        m.translated_name = m.name.clone()
+    }
+
+    if always || cfg.translate_descriptions {
+        let dk: str = "modmenu.descriptionTranslation.${m.id}"
+        let base_desc: str = localize_or(dk, m.description)
+        if m.id == "java" && !m.name.is_empty() && m.name != "Java" {
+            let dist_tpl: str = localize_or("modmenu.javaDistributionName", "Running: %s")
+            let dist: str = format_1(dist_tpl, m.name)
+            m.translated_description = "${base_desc}\n${dist}"
+        } else {
+            m.translated_description = move base_desc
+        }
+        let sk: str = "modmenu.summaryTranslation.${m.id}"
+        let raw_sum: str = match localize_opt(sk) {
+            .Some(v) => v,
+            .None => m.translated_description.clone(),
+        }
+        m.summary = strip_formatting(raw_sum)
+    } else {
+        m.translated_description = m.description.clone()
+        m.summary = strip_formatting(m.description)
+    }
+}
+
+/// Re-localizes every entry in `cat` (for example when toggling `translate_names` or `translate_descriptions`).
+pub fn localize_catalog(mut cat: ModCatalog, cfg: Config) needs { marrow.Assets } {
+    let i: u64 = 0u64
+    while i < cat.mods.len() {
+        localize_mod_record(mut cat.mods[i], cfg)
+        i += 1u64
+    }
+}

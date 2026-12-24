@@ -1,0 +1,16 @@
+// Unofficial Marrow port of TerraformersMC/ModMenu (MIT, v22.0.0-rc.3).
+// Not made by, endorsed by, or affiliated with the upstream authors.
+Mod {
+    id: "modmenu"
+    name: "Mod Menu (Unofficial Marrow Port)"
+    version: "0.0.1"
+    side: .Client
+    sdk: "^0.3.6"
+    mc: ["26.4.1"]
+    license: "MIT"
+    authors: ["MarrowMC (unofficial port; original by Prospector, haykam821, gniftygnome, TerraformersMC)"]
+    repo: "https://github.com/MarrowMC/modmenu"
+    caps: [.Input, .Hud, .Assets, .Save]
+    hooks: [.Init, .Shutdown, .ClientTick, .Hud2d, .Input, .ConfigReload, .ClientCommand]
+    deps: []
+}

@@ -1,0 +1,1059 @@
+namespace modmenu
+
+// All 29 upstream `ModMenuConfig` options (21 UI-visible + 8 `@FileOnlyConfig`)
+// from `TerraformersMC/ModMenu` `v22.0.0-rc.3`, persisted in `config/modmenu.bcfg`
+// through `marrow.Save`. Session-only UI state is never stored here.
+
+/// Maximum entries accepted in a single config string set (`hidden_mods`, `hidden_configs`, `disable_update_checker`).
+pub const MAX_STRING_SET_ITEMS: u64 = 512u64
+/// Maximum byte length of a single mod ID entry inside a config string set.
+pub const MAX_STRING_SET_ITEM_BYTES: u64 = 128u64
+/// Maximum raw input byte length parsed for a config string set.
+pub const MAX_STRING_SET_RAW_BYTES: u64 = 32768u64
+
+/// Config key: `sorting` (`ascending`, `descending`, `has_update`).
+pub const CFG_SORTING: str = "sorting"
+/// Config key: `count_libraries` (bool, default `true`).
+pub const CFG_COUNT_LIBRARIES: str = "count_libraries"
+/// Config key: `compact_list` (bool, default `false`).
+pub const CFG_COMPACT_LIST: str = "compact_list"
+/// Config key: `count_children` (bool, default `true`).
+pub const CFG_COUNT_CHILDREN: str = "count_children"
+/// Config key: `mods_button_style` (`classic`, `replace_realms`, `shrink`, `icon`).
+pub const CFG_MODS_BUTTON_STYLE: str = "mods_button_style"
+/// Config key: `game_menu_button_style` (`insert`, `icon`; legacy aliases `below_bugs`, `replace`, `replace_bugs`).
+pub const CFG_GAME_MENU_BUTTON_STYLE: str = "game_menu_button_style"
+/// Config key: `count_hidden_mods` (bool, default `true`).
+pub const CFG_COUNT_HIDDEN_MODS: str = "count_hidden_mods"
+/// Config key: `mod_count_location` (`title_screen`, `mods_button`, `title_screen_and_mods_button`, `none`).
+pub const CFG_MOD_COUNT_LOCATION: str = "mod_count_location"
+/// Config key: `hide_mod_links` (bool, default `false`).
+pub const CFG_HIDE_MOD_LINKS: str = "hide_mod_links"
+/// Config key: `show_libraries` (`false`, `with_config`, `true`).
+pub const CFG_SHOW_LIBRARIES: str = "show_libraries"
+/// Config key: `hide_mod_license` (bool, default `false`).
+pub const CFG_HIDE_MOD_LICENSE: str = "hide_mod_license"
+/// Config key: `hide_badges` (bool, default `false`).
+pub const CFG_HIDE_BADGES: str = "hide_badges"
+/// Config key: `hide_mod_credits` (bool, default `false`).
+pub const CFG_HIDE_MOD_CREDITS: str = "hide_mod_credits"
+/// Config key: `easter_eggs` (bool, default `true`).
+pub const CFG_EASTER_EGGS: str = "easter_eggs"
+/// Config key: `random_java_colors` (bool, default `false`).
+pub const CFG_RANDOM_JAVA_COLORS: str = "random_java_colors"
+/// Config key: `translate_names` (bool, default `true`).
+pub const CFG_TRANSLATE_NAMES: str = "translate_names"
+/// Config key: `translate_descriptions` (bool, default `true`).
+pub const CFG_TRANSLATE_DESCRIPTIONS: str = "translate_descriptions"
+/// Config key: `update_checker` (bool, default `true`).
+pub const CFG_UPDATE_CHECKER: str = "update_checker"
+/// Config key: `button_update_badge` (bool, default `true`).
+pub const CFG_BUTTON_UPDATE_BADGE: str = "button_update_badge"
+/// Config key: `update_channel` (`alpha`, `beta`, `release`).
+pub const CFG_UPDATE_CHANNEL: str = "update_channel"
+/// Config key: `quick_configure` (bool, default `true`).
+pub const CFG_QUICK_CONFIGURE: str = "quick_configure"
+
+/// File-only config key: `modify_title_screen` (bool, default `true`).
+pub const CFG_MODIFY_TITLE_SCREEN: str = "modify_title_screen"
+/// File-only config key: `modify_game_menu` (bool, default `true`).
+pub const CFG_MODIFY_GAME_MENU: str = "modify_game_menu"
+/// File-only config key: `hide_config_buttons` (bool, default `false`).
+pub const CFG_HIDE_CONFIG_BUTTONS: str = "hide_config_buttons"
+/// File-only config key: `config_mode` (bool, default `false`).
+pub const CFG_CONFIG_MODE: str = "config_mode"
+/// File-only config key: `disable_drag_and_drop` (bool, default `false`).
+pub const CFG_DISABLE_DRAG_AND_DROP: str = "disable_drag_and_drop"
+/// File-only config key: `hidden_mods` (string set, default empty).
+pub const CFG_HIDDEN_MODS: str = "hidden_mods"
+/// File-only config key: `hidden_configs` (string set, default empty).
+pub const CFG_HIDDEN_CONFIGS: str = "hidden_configs"
+/// File-only config key: `disable_update_checker` (string set, default empty).
+pub const CFG_DISABLE_UPDATE_CHECKER: str = "disable_update_checker"
+
+priv const CFG_ABSENT: str = "__modmenu_absent_sentinel__"
+
+/// Mod list sorting order matching upstream `ModMenuConfig.Sorting`.
+@derive(Copy, Eq)
+pub enum Sorting {
+    /// Alphabetical A-Z by lowercased translated name.
+    Ascending
+    /// Reverse alphabetical Z-A by lowercased translated name.
+    Descending
+    /// Mods with an available update (or child update) first, then A-Z.
+    HasUpdate
+}
+
+/// Library visibility mode matching upstream `ModMenuConfig.LibraryVisibility`.
+@derive(Copy, Eq)
+pub enum LibraryVisibility {
+    /// Hide all library mods.
+    False
+    /// Show library mods only when they expose a config screen.
+    WithConfig
+    /// Show all library mods.
+    True
+}
+
+/// Where the displayed mod count appears, matching upstream `ModMenuConfig.ModCountLocation`.
+@derive(Copy, Eq)
+pub enum ModCountLocation {
+    /// Bottom-left title screen version line only.
+    TitleScreen
+    /// Inside the Mods button label only.
+    ModsButton
+    /// Both the title screen version line and the Mods button label.
+    TitleScreenAndModsButton
+    /// Neither location.
+    None
+}
+
+/// Title screen Mods button placement matching upstream `ModMenuConfig.TitleMenuButtonStyle`.
+@derive(Copy, Eq)
+pub enum TitleMenuButtonStyle {
+    /// Full-width 200x20 button inserted below Realms, shifting surrounding rows.
+    Classic
+    /// Replaces the Realms button in place.
+    ReplaceRealms
+    /// Shrinks Realms to 98px and places a 98x20 Mods button beside it.
+    Shrink
+    /// 20x20 icon button appended to the centered 26.4 title icon row.
+    Icon
+}
+
+/// Pause screen Mods button placement matching upstream `ModMenuConfig.GameMenuButtonStyle`.
+@derive(Copy, Eq)
+pub enum GameMenuButtonStyle {
+    /// Full-width 204x20 row inserted below the pause icon row (legacy alias: `below_bugs`).
+    Insert
+    /// 20x20 icon button appended to the pause icon row (legacy aliases: `replace`, `replace_bugs`).
+    Icon
+}
+
+/// Update stability channel in ascending order of stability, matching upstream `UpdateChannel`.
+@derive(Copy, Eq)
+pub enum UpdateChannel {
+    /// Accept alpha, beta, and release updates.
+    Alpha
+    /// Accept beta and release updates.
+    Beta
+    /// Accept release updates only.
+    Release
+}
+
+/// Complete Mod Menu configuration (21 UI options + 8 file-only options).
+pub struct Config {
+    /// List sorting mode (default `Ascending`).
+    pub sorting: Sorting
+    /// Include library mods in the displayed mod count (default `true`).
+    pub count_libraries: bool
+    /// Use compact 23px list rows with 19px icons and version line (default `false`).
+    pub compact_list: bool
+    /// Include child mods in the displayed mod count (default `true`).
+    pub count_children: bool
+    /// Title screen Mods button placement (default `Icon`).
+    pub mods_button_style: TitleMenuButtonStyle
+    /// Pause screen Mods button placement (default `Icon`).
+    pub game_menu_button_style: GameMenuButtonStyle
+    /// Include hidden mods in the displayed mod count (default `true`).
+    pub count_hidden_mods: bool
+    /// Where to render the loaded mod count (default `TitleScreen`).
+    pub mod_count_location: ModCountLocation
+    /// Hide the Links section in the details pane (default `false`).
+    pub hide_mod_links: bool
+    /// Library visibility filter in the mod list (default `WithConfig`).
+    pub show_libraries: LibraryVisibility
+    /// Hide the License section in the details pane (default `false`).
+    pub hide_mod_license: bool
+    /// Hide mod badges in list rows and the details header (default `false`).
+    pub hide_badges: bool
+    /// Hide the Credits section in the details pane (default `false`).
+    pub hide_mod_credits: bool
+    /// Enable 69/420 secret mod-count strings (default `true`).
+    pub easter_eggs: bool
+    /// Color the Java entry icon background from name+version hash instead of red (default `false`).
+    pub random_java_colors: bool
+    /// Use `modmenu.nameTranslation.<id>` when available (default `true`).
+    pub translate_names: bool
+    /// Use `modmenu.summaryTranslation.<id>` and `modmenu.descriptionTranslation.<id>` (default `true`).
+    pub translate_descriptions: bool
+    /// Show update availability information when supplied by the host (default `true`).
+    pub update_checker: bool
+    /// Show the update indicator badge on the Title/Pause Mods button (default `true`).
+    pub button_update_badge: bool
+    /// Minimum stability channel considered an available update (default `Release`).
+    pub update_channel: UpdateChannel
+    /// Allow clicking a row icon, double-clicking, or pressing Enter to open config (default `true`).
+    pub quick_configure: bool
+    /// File-only: inject Mods button and count on `TitleScreen` (default `true`).
+    pub modify_title_screen: bool
+    /// File-only: inject Mods button on `PauseScreen` (default `true`).
+    pub modify_game_menu: bool
+    /// File-only: hide the Configure button in the details header (default `false`).
+    pub hide_config_buttons: bool
+    /// File-only: show only mods with a config screen and hide filter controls (default `false`).
+    pub config_mode: bool
+    /// File-only: disable drag-and-drop mod installation prompt and hint (default `false`).
+    pub disable_drag_and_drop: bool
+    /// File-only: sorted, deduplicated mod IDs hidden from the list.
+    pub hidden_mods: Vec<str>
+    /// File-only: sorted, deduplicated mod IDs whose config buttons are suppressed.
+    pub hidden_configs: Vec<str>
+    /// File-only: sorted, deduplicated mod IDs excluded from update checks.
+    pub disable_update_checker: Vec<str>
+}
+
+/// Returns a `Config` populated with exact upstream `v22.0.0-rc.3` defaults.
+pub fn config_default() -> Config {
+    Config {
+        sorting: .Ascending
+        count_libraries: true
+        compact_list: false
+        count_children: true
+        mods_button_style: .Icon
+        game_menu_button_style: .Icon
+        count_hidden_mods: true
+        mod_count_location: .TitleScreen
+        hide_mod_links: false
+        show_libraries: .WithConfig
+        hide_mod_license: false
+        hide_badges: false
+        hide_mod_credits: false
+        easter_eggs: true
+        random_java_colors: false
+        translate_names: true
+        translate_descriptions: true
+        update_checker: true
+        button_update_badge: true
+        update_channel: .Release
+        quick_configure: true
+        modify_title_screen: true
+        modify_game_menu: true
+        hide_config_buttons: false
+        config_mode: false
+        disable_drag_and_drop: false
+        hidden_mods: Vec.new<str>()
+        hidden_configs: Vec.new<str>()
+        disable_update_checker: Vec.new<str>()
+    }
+}
+
+/// Returns a deep clone of `cfg`.
+pub fn config_clone(cfg: Config) -> Config {
+    Config {
+        sorting: cfg.sorting
+        count_libraries: cfg.count_libraries
+        compact_list: cfg.compact_list
+        count_children: cfg.count_children
+        mods_button_style: cfg.mods_button_style
+        game_menu_button_style: cfg.game_menu_button_style
+        count_hidden_mods: cfg.count_hidden_mods
+        mod_count_location: cfg.mod_count_location
+        hide_mod_links: cfg.hide_mod_links
+        show_libraries: cfg.show_libraries
+        hide_mod_license: cfg.hide_mod_license
+        hide_badges: cfg.hide_badges
+        hide_mod_credits: cfg.hide_mod_credits
+        easter_eggs: cfg.easter_eggs
+        random_java_colors: cfg.random_java_colors
+        translate_names: cfg.translate_names
+        translate_descriptions: cfg.translate_descriptions
+        update_checker: cfg.update_checker
+        button_update_badge: cfg.button_update_badge
+        update_channel: cfg.update_channel
+        quick_configure: cfg.quick_configure
+        modify_title_screen: cfg.modify_title_screen
+        modify_game_menu: cfg.modify_game_menu
+        hide_config_buttons: cfg.hide_config_buttons
+        config_mode: cfg.config_mode
+        disable_drag_and_drop: cfg.disable_drag_and_drop
+        hidden_mods: clone_str_list(cfg.hidden_mods.view_of())
+        hidden_configs: clone_str_list(cfg.hidden_configs.view_of())
+        disable_update_checker: clone_str_list(cfg.disable_update_checker.view_of())
+    }
+}
+
+/// Resets the 21 UI-visible options to defaults while preserving file-only options.
+pub fn config_reset_ui_options(mut cfg: Config) {
+    let d: Config = config_default()
+    cfg.sorting = d.sorting
+    cfg.count_libraries = d.count_libraries
+    cfg.compact_list = d.compact_list
+    cfg.count_children = d.count_children
+    cfg.mods_button_style = d.mods_button_style
+    cfg.game_menu_button_style = d.game_menu_button_style
+    cfg.count_hidden_mods = d.count_hidden_mods
+    cfg.mod_count_location = d.mod_count_location
+    cfg.hide_mod_links = d.hide_mod_links
+    cfg.show_libraries = d.show_libraries
+    cfg.hide_mod_license = d.hide_mod_license
+    cfg.hide_badges = d.hide_badges
+    cfg.hide_mod_credits = d.hide_mod_credits
+    cfg.easter_eggs = d.easter_eggs
+    cfg.random_java_colors = d.random_java_colors
+    cfg.translate_names = d.translate_names
+    cfg.translate_descriptions = d.translate_descriptions
+    cfg.update_checker = d.update_checker
+    cfg.button_update_badge = d.button_update_badge
+    cfg.update_channel = d.update_channel
+    cfg.quick_configure = d.quick_configure
+}
+
+/// Clones a slice of strings into a new `Vec<str>`.
+pub fn clone_str_list(items: [str]) -> Vec<str> {
+    let out: Vec<str> = Vec.with_capacity<str>(items.len())
+    let i: u64 = 0u64
+    while i < items.len() {
+        out.push(items[i].clone())
+        i += 1u64
+    }
+    out
+}
+
+/// Returns `true` when `a` and `b` have identical values for all 29 options.
+@budget(max_heap_allocs: 0)
+pub fn config_eq(a: Config, b: Config) -> bool {
+    a.sorting == b.sorting
+        && a.count_libraries == b.count_libraries
+        && a.compact_list == b.compact_list
+        && a.count_children == b.count_children
+        && a.mods_button_style == b.mods_button_style
+        && a.game_menu_button_style == b.game_menu_button_style
+        && a.count_hidden_mods == b.count_hidden_mods
+        && a.mod_count_location == b.mod_count_location
+        && a.hide_mod_links == b.hide_mod_links
+        && a.show_libraries == b.show_libraries
+        && a.hide_mod_license == b.hide_mod_license
+        && a.hide_badges == b.hide_badges
+        && a.hide_mod_credits == b.hide_mod_credits
+        && a.easter_eggs == b.easter_eggs
+        && a.random_java_colors == b.random_java_colors
+        && a.translate_names == b.translate_names
+        && a.translate_descriptions == b.translate_descriptions
+        && a.update_checker == b.update_checker
+        && a.button_update_badge == b.button_update_badge
+        && a.update_channel == b.update_channel
+        && a.quick_configure == b.quick_configure
+        && a.modify_title_screen == b.modify_title_screen
+        && a.modify_game_menu == b.modify_game_menu
+        && a.hide_config_buttons == b.hide_config_buttons
+        && a.config_mode == b.config_mode
+        && a.disable_drag_and_drop == b.disable_drag_and_drop
+        && str_list_eq(a.hidden_mods.view_of(), b.hidden_mods.view_of())
+        && str_list_eq(a.hidden_configs.view_of(), b.hidden_configs.view_of())
+        && str_list_eq(a.disable_update_checker.view_of(), b.disable_update_checker.view_of())
+}
+
+@budget(max_heap_allocs: 0)
+priv fn str_list_eq(a: [str], b: [str]) -> bool {
+    if a.len() != b.len() {
+        return false
+    }
+    let i: u64 = 0u64
+    while i < a.len() {
+        if a[i] != b[i] {
+            return false
+        }
+        i += 1u64
+    }
+    true
+}
+
+/// Returns `true` if `items` contains `needle` (exact match, zero allocations).
+@budget(max_heap_allocs: 0)
+pub fn str_set_contains(items: [str], needle: str) -> bool {
+    let i: u64 = 0u64
+    while i < items.len() {
+        if items[i] == needle {
+            return true
+        }
+        i += 1u64
+    }
+    false
+}
+
+/// Case-insensitive ASCII comparison of trimmed `s` against lowercase `lower`.
+@budget(max_heap_allocs: 0)
+pub fn ascii_eq_ci_trimmed(s: str, lower: str) -> bool {
+    let raw: [u8] = s
+    let n: u64 = raw.len()
+    let lo: u64 = 0u64
+    while lo < n && is_ascii_ws(raw[lo]) {
+        lo += 1u64
+    }
+    let hi: u64 = n
+    while hi > lo && is_ascii_ws(raw[hi - 1u64]) {
+        hi -= 1u64
+    }
+    let tb: [u8] = lower
+    if hi - lo != tb.len() {
+        return false
+    }
+    let i: u64 = 0u64
+    while i < tb.len() {
+        if ascii_lower_byte(raw[lo + i]) != tb[i] {
+            return false
+        }
+        i += 1u64
+    }
+    true
+}
+
+/// Returns `true` for ASCII space, tab, CR, or LF.
+@budget(max_heap_allocs: 0)
+pub fn is_ascii_ws(c: u8) -> bool {
+    c == ' ' || c == '\t' || c == '\r' || c == '\n'
+}
+
+/// Converts an ASCII uppercase byte to lowercase; leaves all other bytes unchanged.
+@budget(max_heap_allocs: 0)
+pub fn ascii_lower_byte(c: u8) -> u8 {
+    if c >= 'A' && c <= 'Z' { c + 32u8 } else { c }
+}
+
+/// Returns `true` when `loc` displays the mod count on the title screen version line.
+@budget(max_heap_allocs: 0)
+pub fn mod_count_on_title_screen(loc: ModCountLocation) -> bool {
+    loc == .TitleScreen || loc == .TitleScreenAndModsButton
+}
+
+/// Returns `true` when `loc` displays the mod count on the Mods button.
+@budget(max_heap_allocs: 0)
+pub fn mod_count_on_mods_button(loc: ModCountLocation) -> bool {
+    loc == .ModsButton || loc == .TitleScreenAndModsButton
+}
+
+/// Returns `true` when `style` uses the short `(%s)` count format on the title screen.
+@budget(max_heap_allocs: 0)
+pub fn title_style_short_text(style: TitleMenuButtonStyle) -> bool {
+    style == .Shrink || style == .Icon
+}
+
+/// Returns `true` when `style` uses the short `(%s)` count format on the pause screen.
+@budget(max_heap_allocs: 0)
+pub fn game_menu_style_short_text(style: GameMenuButtonStyle) -> bool {
+    style == .Icon
+}
+
+/// Returns `true` when `vis` hides a mod given `is_library` and `has_config`.
+@budget(max_heap_allocs: 0)
+pub fn library_visibility_hides(vis: LibraryVisibility, is_library: bool, has_config: bool) -> bool {
+    match vis {
+        .True => false,
+        .False => is_library,
+        .WithConfig => is_library && !has_config,
+    }
+}
+
+/// Returns the stability rank (`0` Alpha, `1` Beta, `2` Release) for `ch`.
+@budget(max_heap_allocs: 0)
+pub fn update_channel_rank(ch: UpdateChannel) -> u8 {
+    match ch {
+        .Alpha => 0u8,
+        .Beta => 1u8,
+        .Release => 2u8,
+    }
+}
+
+/// Cycles `Sorting` forward (`reverse == false`) or backward (`reverse == true`).
+@budget(max_heap_allocs: 0)
+pub fn sorting_cycle(cur: Sorting, reverse: bool) -> Sorting {
+    if reverse {
+        match cur {
+            .Ascending => .HasUpdate,
+            .Descending => .Ascending,
+            .HasUpdate => .Descending,
+        }
+    } else {
+        match cur {
+            .Ascending => .Descending,
+            .Descending => .HasUpdate,
+            .HasUpdate => .Ascending,
+        }
+    }
+}
+
+/// Cycles `LibraryVisibility` forward or backward in upstream ordinal order (`False`, `WithConfig`, `True`).
+@budget(max_heap_allocs: 0)
+pub fn library_visibility_cycle(cur: LibraryVisibility, reverse: bool) -> LibraryVisibility {
+    if reverse {
+        match cur {
+            .False => .True,
+            .WithConfig => .False,
+            .True => .WithConfig,
+        }
+    } else {
+        match cur {
+            .False => .WithConfig,
+            .WithConfig => .True,
+            .True => .False,
+        }
+    }
+}
+
+/// Cycles `ModCountLocation` forward or backward in upstream ordinal order.
+@budget(max_heap_allocs: 0)
+pub fn mod_count_location_cycle(cur: ModCountLocation, reverse: bool) -> ModCountLocation {
+    if reverse {
+        match cur {
+            .TitleScreen => .None,
+            .ModsButton => .TitleScreen,
+            .TitleScreenAndModsButton => .ModsButton,
+            .None => .TitleScreenAndModsButton,
+        }
+    } else {
+        match cur {
+            .TitleScreen => .ModsButton,
+            .ModsButton => .TitleScreenAndModsButton,
+            .TitleScreenAndModsButton => .None,
+            .None => .TitleScreen,
+        }
+    }
+}
+
+/// Cycles `TitleMenuButtonStyle` forward or backward in upstream ordinal order.
+@budget(max_heap_allocs: 0)
+pub fn title_button_style_cycle(cur: TitleMenuButtonStyle, reverse: bool) -> TitleMenuButtonStyle {
+    if reverse {
+        match cur {
+            .Classic => .Icon,
+            .ReplaceRealms => .Classic,
+            .Shrink => .ReplaceRealms,
+            .Icon => .Shrink,
+        }
+    } else {
+        match cur {
+            .Classic => .ReplaceRealms,
+            .ReplaceRealms => .Shrink,
+            .Shrink => .Icon,
+            .Icon => .Classic,
+        }
+    }
+}
+
+/// Cycles `GameMenuButtonStyle` between `Insert` and `Icon`.
+@budget(max_heap_allocs: 0)
+pub fn game_menu_button_style_cycle(cur: GameMenuButtonStyle, _reverse: bool) -> GameMenuButtonStyle {
+    match cur {
+        .Insert => .Icon,
+        .Icon => .Insert,
+    }
+}
+
+/// Cycles `UpdateChannel` forward or backward in upstream ordinal order.
+@budget(max_heap_allocs: 0)
+pub fn update_channel_cycle(cur: UpdateChannel, reverse: bool) -> UpdateChannel {
+    if reverse {
+        match cur {
+            .Alpha => .Release,
+            .Beta => .Alpha,
+            .Release => .Beta,
+        }
+    } else {
+        match cur {
+            .Alpha => .Beta,
+            .Beta => .Release,
+            .Release => .Alpha,
+        }
+    }
+}
+
+/// Serializes `Sorting` to its canonical lowercase upstream config string.
+@budget(max_heap_allocs: 0)
+pub fn sorting_to_str(v: Sorting) -> str {
+    match v {
+        .Ascending => "ascending",
+        .Descending => "descending",
+        .HasUpdate => "has_update",
+    }
+}
+
+/// Parses `Sorting`, returning `fallback` on unknown text.
+@budget(max_heap_allocs: 0)
+pub fn parse_sorting(s: str, fallback: Sorting) -> Sorting {
+    if ascii_eq_ci_trimmed(s, "ascending") {
+        .Ascending
+    } else if ascii_eq_ci_trimmed(s, "descending") {
+        .Descending
+    } else if ascii_eq_ci_trimmed(s, "has_update") {
+        .HasUpdate
+    } else {
+        fallback
+    }
+}
+
+/// Serializes `LibraryVisibility` to its canonical lowercase upstream config string.
+@budget(max_heap_allocs: 0)
+pub fn library_visibility_to_str(v: LibraryVisibility) -> str {
+    match v {
+        .False => "false",
+        .WithConfig => "with_config",
+        .True => "true",
+    }
+}
+
+/// Parses `LibraryVisibility`, returning `fallback` on unknown text.
+@budget(max_heap_allocs: 0)
+pub fn parse_library_visibility(s: str, fallback: LibraryVisibility) -> LibraryVisibility {
+    if ascii_eq_ci_trimmed(s, "false") || ascii_eq_ci_trimmed(s, "0") {
+        .False
+    } else if ascii_eq_ci_trimmed(s, "with_config") {
+        .WithConfig
+    } else if ascii_eq_ci_trimmed(s, "true") || ascii_eq_ci_trimmed(s, "1") {
+        .True
+    } else {
+        fallback
+    }
+}
+
+/// Serializes `ModCountLocation` to its canonical lowercase upstream config string.
+@budget(max_heap_allocs: 0)
+pub fn mod_count_location_to_str(v: ModCountLocation) -> str {
+    match v {
+        .TitleScreen => "title_screen",
+        .ModsButton => "mods_button",
+        .TitleScreenAndModsButton => "title_screen_and_mods_button",
+        .None => "none",
+    }
+}
+
+/// Parses `ModCountLocation`, returning `fallback` on unknown text.
+@budget(max_heap_allocs: 0)
+pub fn parse_mod_count_location(s: str, fallback: ModCountLocation) -> ModCountLocation {
+    if ascii_eq_ci_trimmed(s, "title_screen") {
+        .TitleScreen
+    } else if ascii_eq_ci_trimmed(s, "mods_button") {
+        .ModsButton
+    } else if ascii_eq_ci_trimmed(s, "title_screen_and_mods_button") {
+        .TitleScreenAndModsButton
+    } else if ascii_eq_ci_trimmed(s, "none") {
+        .None
+    } else {
+        fallback
+    }
+}
+
+/// Serializes `TitleMenuButtonStyle` to its canonical lowercase upstream config string.
+@budget(max_heap_allocs: 0)
+pub fn title_button_style_to_str(v: TitleMenuButtonStyle) -> str {
+    match v {
+        .Classic => "classic",
+        .ReplaceRealms => "replace_realms",
+        .Shrink => "shrink",
+        .Icon => "icon",
+    }
+}
+
+/// Parses `TitleMenuButtonStyle`, returning `fallback` on unknown text.
+@budget(max_heap_allocs: 0)
+pub fn parse_title_button_style(s: str, fallback: TitleMenuButtonStyle) -> TitleMenuButtonStyle {
+    if ascii_eq_ci_trimmed(s, "classic") {
+        .Classic
+    } else if ascii_eq_ci_trimmed(s, "replace_realms") {
+        .ReplaceRealms
+    } else if ascii_eq_ci_trimmed(s, "shrink") {
+        .Shrink
+    } else if ascii_eq_ci_trimmed(s, "icon") {
+        .Icon
+    } else {
+        fallback
+    }
+}
+
+/// Serializes `GameMenuButtonStyle` to its canonical lowercase upstream config string.
+@budget(max_heap_allocs: 0)
+pub fn game_menu_button_style_to_str(v: GameMenuButtonStyle) -> str {
+    match v {
+        .Insert => "insert",
+        .Icon => "icon",
+    }
+}
+
+/// Parses `GameMenuButtonStyle`, honoring upstream `@SerializedName` legacy aliases
+/// (`below_bugs` -> `Insert`, `replace` / `replace_bugs` -> `Icon`).
+@budget(max_heap_allocs: 0)
+pub fn parse_game_menu_button_style(s: str, fallback: GameMenuButtonStyle) -> GameMenuButtonStyle {
+    if ascii_eq_ci_trimmed(s, "insert") || ascii_eq_ci_trimmed(s, "below_bugs") {
+        .Insert
+    } else if ascii_eq_ci_trimmed(s, "icon")
+        || ascii_eq_ci_trimmed(s, "replace")
+        || ascii_eq_ci_trimmed(s, "replace_bugs")
+    {
+        .Icon
+    } else {
+        fallback
+    }
+}
+
+/// Serializes `UpdateChannel` to its canonical lowercase upstream config string.
+@budget(max_heap_allocs: 0)
+pub fn update_channel_to_str(v: UpdateChannel) -> str {
+    match v {
+        .Alpha => "alpha",
+        .Beta => "beta",
+        .Release => "release",
+    }
+}
+
+/// Parses `UpdateChannel`, returning `fallback` on unknown text.
+@budget(max_heap_allocs: 0)
+pub fn parse_update_channel(s: str, fallback: UpdateChannel) -> UpdateChannel {
+    if ascii_eq_ci_trimmed(s, "alpha") {
+        .Alpha
+    } else if ascii_eq_ci_trimmed(s, "beta") {
+        .Beta
+    } else if ascii_eq_ci_trimmed(s, "release") {
+        .Release
+    } else {
+        fallback
+    }
+}
+
+/// Parses a boolean config string (`true`/`false`/`1`/`0`), returning `fallback` otherwise.
+@budget(max_heap_allocs: 0)
+pub fn parse_cfg_bool(s: str, fallback: bool) -> bool {
+    if ascii_eq_ci_trimmed(s, "true") || ascii_eq_ci_trimmed(s, "1") {
+        true
+    } else if ascii_eq_ci_trimmed(s, "false") || ascii_eq_ci_trimmed(s, "0") {
+        false
+    } else {
+        fallback
+    }
+}
+
+/// Serializes a boolean config value to `"true"` or `"false"`.
+@budget(max_heap_allocs: 0)
+pub fn bool_to_cfg_str(v: bool) -> str {
+    if v { "true" } else { "false" }
+}
+
+@budget(max_heap_allocs: 0)
+priv fn is_safe_set_token(raw: [u8], lo: u64, hi: u64) -> bool {
+    if hi <= lo || hi - lo > MAX_STRING_SET_ITEM_BYTES {
+        return false
+    }
+    let i: u64 = lo
+    while i < hi {
+        let c: u8 = raw[i]
+        let ok: bool = (c >= 'a' && c <= 'z')
+            || (c >= 'A' && c <= 'Z')
+            || (c >= '0' && c <= '9')
+            || c == '-'
+            || c == '_'
+            || c == '.'
+            || c == '/'
+        if !ok {
+            return false
+        }
+        i += 1u64
+    }
+    true
+}
+
+priv fn push_unique_sorted(mut out: Vec<str>, move item: str) {
+    if out.len() >= MAX_STRING_SET_ITEMS {
+        return
+    }
+    if str_set_contains(out.view_of(), item) {
+        return
+    }
+    out.push(move item)
+}
+
+/// Parses a bounded, sorted, deduplicated mod-ID string set from either a
+/// comma-separated string (`"a, b"`) or a JSON-style string array (`["a","b"]`).
+/// Malformed JSON arrays, oversized inputs, and invalid mod-ID tokens fail closed.
+pub fn parse_string_set(s: str) -> Vec<str> {
+    let out: Vec<str> = Vec.new<str>()
+    let raw: [u8] = s
+    let n: u64 = raw.len()
+    if n == 0u64 || n > MAX_STRING_SET_RAW_BYTES {
+        return out
+    }
+    let lo: u64 = 0u64
+    while lo < n && is_ascii_ws(raw[lo]) {
+        lo += 1u64
+    }
+    let hi: u64 = n
+    while hi > lo && is_ascii_ws(raw[hi - 1u64]) {
+        hi -= 1u64
+    }
+    if lo >= hi {
+        return out
+    }
+    if raw[lo] == '[' {
+        if raw[hi - 1u64] != ']' {
+            return Vec.new<str>()
+        }
+        let i: u64 = lo + 1u64
+        let end: u64 = hi - 1u64
+        let expect_val: bool = true
+        while i < end {
+            while i < end && is_ascii_ws(raw[i]) {
+                i += 1u64
+            }
+            if i >= end {
+                if expect_val && out.len() > 0u64 {
+                    return Vec.new<str>()
+                }
+                break
+            }
+            if expect_val {
+                if raw[i] != '"' {
+                    return Vec.new<str>()
+                }
+                i += 1u64
+                let start: u64 = i
+                while i < end && raw[i] != '"' {
+                    if raw[i] == '\\' {
+                        return Vec.new<str>()
+                    }
+                    i += 1u64
+                }
+                if i >= end || raw[i] != '"' {
+                    return Vec.new<str>()
+                }
+                if is_safe_set_token(raw, start, i) {
+                    push_unique_sorted(mut out, s[start..i].clone())
+                } else {
+                    return Vec.new<str>()
+                }
+                i += 1u64
+                expect_val = false
+            } else {
+                if raw[i] != ',' {
+                    return Vec.new<str>()
+                }
+                i += 1u64
+                expect_val = true
+            }
+        }
+        if expect_val && out.len() > 0u64 {
+            return Vec.new<str>()
+        }
+        out.sort()
+        return out
+    }
+    // Comma-separated form (canonical for `.bcfg`).
+    let cur: u64 = lo
+    while cur <= hi {
+        let seg_end: u64 = cur
+        while seg_end < hi && raw[seg_end] != ',' {
+            seg_end += 1u64
+        }
+        let a: u64 = cur
+        while a < seg_end && is_ascii_ws(raw[a]) {
+            a += 1u64
+        }
+        let b: u64 = seg_end
+        while b > a && is_ascii_ws(raw[b - 1u64]) {
+            b -= 1u64
+        }
+        if b > a && is_safe_set_token(raw, a, b) {
+            push_unique_sorted(mut out, s[a..b].clone())
+        }
+        if seg_end >= hi {
+            break
+        }
+        cur = seg_end + 1u64
+    }
+    out.sort()
+    out
+}
+
+/// Formats a mod-ID string set as a deterministic, sorted, comma-separated `.bcfg` value.
+pub fn format_string_set(items: [str]) -> str {
+    let clean: Vec<str> = Vec.new<str>()
+    let i: u64 = 0u64
+    while i < items.len() {
+        let raw: [u8] = items[i]
+        if is_safe_set_token(raw, 0u64, raw.len()) {
+            push_unique_sorted(mut clean, items[i].clone())
+        }
+        i += 1u64
+    }
+    clean.sort()
+    let b: std.bytes.Bytes = std.bytes.Bytes.new()
+    let k: u64 = 0u64
+    while k < clean.len() {
+        if k > 0u64 {
+            b.push_byte(',')
+        }
+        b.push_str(clean[k])
+        k += 1u64
+    }
+    try { b.to_str()? } catch { std.Malformed { .. } => "" }
+}
+
+priv fn read_cfg_opt(key: str, mut any_present: bool) -> Option<str> needs { marrow.Save } {
+    let v: str = marrow.Save.cfg_get(key, CFG_ABSENT)
+    if v == CFG_ABSENT {
+        .None
+    } else {
+        any_present = true
+        .Some(move v)
+    }
+}
+
+priv fn read_cfg_bool(key: str, fallback: bool, mut any_present: bool) -> bool needs { marrow.Save } {
+    match read_cfg_opt(key, mut any_present) {
+        .Some(v) => parse_cfg_bool(v, fallback),
+        .None => fallback,
+    }
+}
+
+priv fn read_cfg_set(key: str, mut any_present: bool) -> Vec<str> needs { marrow.Save } {
+    match read_cfg_opt(key, mut any_present) {
+        .Some(v) => parse_string_set(v),
+        .None => Vec.new<str>(),
+    }
+}
+
+/// Loads all 29 `Config` keys from `marrow.Save` and reports whether any key was present.
+pub fn config_load_with_presence() -> (Config, bool) needs { marrow.Save } {
+    let any: bool = false
+    let d: Config = config_default()
+    let sorting: Sorting = match read_cfg_opt(CFG_SORTING, mut any) {
+        .Some(v) => parse_sorting(v, d.sorting),
+        .None => d.sorting,
+    }
+    let count_libraries: bool = read_cfg_bool(CFG_COUNT_LIBRARIES, d.count_libraries, mut any)
+    let compact_list: bool = read_cfg_bool(CFG_COMPACT_LIST, d.compact_list, mut any)
+    let count_children: bool = read_cfg_bool(CFG_COUNT_CHILDREN, d.count_children, mut any)
+    let mods_button_style: TitleMenuButtonStyle = match read_cfg_opt(CFG_MODS_BUTTON_STYLE, mut any) {
+        .Some(v) => parse_title_button_style(v, d.mods_button_style),
+        .None => d.mods_button_style,
+    }
+    let game_menu_button_style: GameMenuButtonStyle = match read_cfg_opt(CFG_GAME_MENU_BUTTON_STYLE, mut any) {
+        .Some(v) => parse_game_menu_button_style(v, d.game_menu_button_style),
+        .None => d.game_menu_button_style,
+    }
+    let count_hidden_mods: bool = read_cfg_bool(CFG_COUNT_HIDDEN_MODS, d.count_hidden_mods, mut any)
+    let mod_count_location: ModCountLocation = match read_cfg_opt(CFG_MOD_COUNT_LOCATION, mut any) {
+        .Some(v) => parse_mod_count_location(v, d.mod_count_location),
+        .None => d.mod_count_location,
+    }
+    let hide_mod_links: bool = read_cfg_bool(CFG_HIDE_MOD_LINKS, d.hide_mod_links, mut any)
+    let show_libraries: LibraryVisibility = match read_cfg_opt(CFG_SHOW_LIBRARIES, mut any) {
+        .Some(v) => parse_library_visibility(v, d.show_libraries),
+        .None => d.show_libraries,
+    }
+    let hide_mod_license: bool = read_cfg_bool(CFG_HIDE_MOD_LICENSE, d.hide_mod_license, mut any)
+    let hide_badges: bool = read_cfg_bool(CFG_HIDE_BADGES, d.hide_badges, mut any)
+    let hide_mod_credits: bool = read_cfg_bool(CFG_HIDE_MOD_CREDITS, d.hide_mod_credits, mut any)
+    let easter_eggs: bool = read_cfg_bool(CFG_EASTER_EGGS, d.easter_eggs, mut any)
+    let random_java_colors: bool = read_cfg_bool(CFG_RANDOM_JAVA_COLORS, d.random_java_colors, mut any)
+    let translate_names: bool = read_cfg_bool(CFG_TRANSLATE_NAMES, d.translate_names, mut any)
+    let translate_descriptions: bool = read_cfg_bool(CFG_TRANSLATE_DESCRIPTIONS, d.translate_descriptions, mut any)
+    let update_checker: bool = read_cfg_bool(CFG_UPDATE_CHECKER, d.update_checker, mut any)
+    let button_update_badge: bool = read_cfg_bool(CFG_BUTTON_UPDATE_BADGE, d.button_update_badge, mut any)
+    let update_channel: UpdateChannel = match read_cfg_opt(CFG_UPDATE_CHANNEL, mut any) {
+        .Some(v) => parse_update_channel(v, d.update_channel),
+        .None => d.update_channel,
+    }
+    let quick_configure: bool = read_cfg_bool(CFG_QUICK_CONFIGURE, d.quick_configure, mut any)
+    let modify_title_screen: bool = read_cfg_bool(CFG_MODIFY_TITLE_SCREEN, d.modify_title_screen, mut any)
+    let modify_game_menu: bool = read_cfg_bool(CFG_MODIFY_GAME_MENU, d.modify_game_menu, mut any)
+    let hide_config_buttons: bool = read_cfg_bool(CFG_HIDE_CONFIG_BUTTONS, d.hide_config_buttons, mut any)
+    let config_mode: bool = read_cfg_bool(CFG_CONFIG_MODE, d.config_mode, mut any)
+    let disable_drag_and_drop: bool = read_cfg_bool(CFG_DISABLE_DRAG_AND_DROP, d.disable_drag_and_drop, mut any)
+    let hidden_mods: Vec<str> = read_cfg_set(CFG_HIDDEN_MODS, mut any)
+    let hidden_configs: Vec<str> = read_cfg_set(CFG_HIDDEN_CONFIGS, mut any)
+    let disable_update_checker: Vec<str> = read_cfg_set(CFG_DISABLE_UPDATE_CHECKER, mut any)
+
+    let cfg: Config = Config {
+        sorting
+        count_libraries
+        compact_list
+        count_children
+        mods_button_style
+        game_menu_button_style
+        count_hidden_mods
+        mod_count_location
+        hide_mod_links
+        show_libraries
+        hide_mod_license
+        hide_badges
+        hide_mod_credits
+        easter_eggs
+        random_java_colors
+        translate_names
+        translate_descriptions
+        update_checker
+        button_update_badge
+        update_channel
+        quick_configure
+        modify_title_screen
+        modify_game_menu
+        hide_config_buttons
+        config_mode
+        disable_drag_and_drop
+        hidden_mods: move hidden_mods
+        hidden_configs: move hidden_configs
+        disable_update_checker: move disable_update_checker
+    }
+    (move cfg, any)
+}
+
+/// Loads all 29 `Config` keys from `marrow.Save`, falling back to defaults for missing/invalid values.
+pub fn config_load() -> Config needs { marrow.Save } {
+    let (cfg, _any): (Config, bool) = config_load_with_presence()
+    cfg
+}
+
+/// Persists all 29 `Config` keys to `config/modmenu.bcfg` via `marrow.Save`.
+pub fn config_save(cfg: Config) needs { marrow.Save } {
+    marrow.Save.cfg_set(CFG_SORTING, sorting_to_str(cfg.sorting))
+    marrow.Save.cfg_set(CFG_COUNT_LIBRARIES, bool_to_cfg_str(cfg.count_libraries))
+    marrow.Save.cfg_set(CFG_COMPACT_LIST, bool_to_cfg_str(cfg.compact_list))
+    marrow.Save.cfg_set(CFG_COUNT_CHILDREN, bool_to_cfg_str(cfg.count_children))
+    marrow.Save.cfg_set(CFG_MODS_BUTTON_STYLE, title_button_style_to_str(cfg.mods_button_style))
+    marrow.Save.cfg_set(CFG_GAME_MENU_BUTTON_STYLE, game_menu_button_style_to_str(cfg.game_menu_button_style))
+    marrow.Save.cfg_set(CFG_COUNT_HIDDEN_MODS, bool_to_cfg_str(cfg.count_hidden_mods))
+    marrow.Save.cfg_set(CFG_MOD_COUNT_LOCATION, mod_count_location_to_str(cfg.mod_count_location))
+    marrow.Save.cfg_set(CFG_HIDE_MOD_LINKS, bool_to_cfg_str(cfg.hide_mod_links))
+    marrow.Save.cfg_set(CFG_SHOW_LIBRARIES, library_visibility_to_str(cfg.show_libraries))
+    marrow.Save.cfg_set(CFG_HIDE_MOD_LICENSE, bool_to_cfg_str(cfg.hide_mod_license))
+    marrow.Save.cfg_set(CFG_HIDE_BADGES, bool_to_cfg_str(cfg.hide_badges))
+    marrow.Save.cfg_set(CFG_HIDE_MOD_CREDITS, bool_to_cfg_str(cfg.hide_mod_credits))
+    marrow.Save.cfg_set(CFG_EASTER_EGGS, bool_to_cfg_str(cfg.easter_eggs))
+    marrow.Save.cfg_set(CFG_RANDOM_JAVA_COLORS, bool_to_cfg_str(cfg.random_java_colors))
+    marrow.Save.cfg_set(CFG_TRANSLATE_NAMES, bool_to_cfg_str(cfg.translate_names))
+    marrow.Save.cfg_set(CFG_TRANSLATE_DESCRIPTIONS, bool_to_cfg_str(cfg.translate_descriptions))
+    marrow.Save.cfg_set(CFG_UPDATE_CHECKER, bool_to_cfg_str(cfg.update_checker))
+    marrow.Save.cfg_set(CFG_BUTTON_UPDATE_BADGE, bool_to_cfg_str(cfg.button_update_badge))
+    marrow.Save.cfg_set(CFG_UPDATE_CHANNEL, update_channel_to_str(cfg.update_channel))
+    marrow.Save.cfg_set(CFG_QUICK_CONFIGURE, bool_to_cfg_str(cfg.quick_configure))
+    marrow.Save.cfg_set(CFG_MODIFY_TITLE_SCREEN, bool_to_cfg_str(cfg.modify_title_screen))
+    marrow.Save.cfg_set(CFG_MODIFY_GAME_MENU, bool_to_cfg_str(cfg.modify_game_menu))
+    marrow.Save.cfg_set(CFG_HIDE_CONFIG_BUTTONS, bool_to_cfg_str(cfg.hide_config_buttons))
+    marrow.Save.cfg_set(CFG_CONFIG_MODE, bool_to_cfg_str(cfg.config_mode))
+    marrow.Save.cfg_set(CFG_DISABLE_DRAG_AND_DROP, bool_to_cfg_str(cfg.disable_drag_and_drop))
+    marrow.Save.cfg_set(CFG_HIDDEN_MODS, format_string_set(cfg.hidden_mods.view_of()))
+    marrow.Save.cfg_set(CFG_HIDDEN_CONFIGS, format_string_set(cfg.hidden_configs.view_of()))
+    marrow.Save.cfg_set(CFG_DISABLE_UPDATE_CHECKER, format_string_set(cfg.disable_update_checker.view_of()))
+}
+
+/// Loads `Config` from `marrow.Save`, writing defaults on first launch.
+pub fn config_load_or_init() -> Config needs { marrow.Save, marrow.Core } {
+    let (cfg, any): (Config, bool) = config_load_with_presence()
+    if !any {
+        config_save(cfg)
+        marrow.Core.log(.Info, "Created default config in config/modmenu.bcfg.")
+    }
+    cfg
+}
+
+/// Formats a compact single-line summary of key `Config` settings for `/modmenu status`.
+pub fn config_summary(cfg: Config) -> str {
+    let s: str = sorting_to_str(cfg.sorting)
+    let libs: str = library_visibility_to_str(cfg.show_libraries)
+    let cmp: str = bool_to_cfg_str(cfg.compact_list)
+    let tb: str = title_button_style_to_str(cfg.mods_button_style)
+    let gb: str = game_menu_button_style_to_str(cfg.game_menu_button_style)
+    let loc: str = mod_count_location_to_str(cfg.mod_count_location)
+    let qc: str = bool_to_cfg_str(cfg.quick_configure)
+    let uc: str = bool_to_cfg_str(cfg.update_checker)
+    let ch: str = update_channel_to_str(cfg.update_channel)
+    "sorting=$s show_libraries=$libs compact_list=$cmp mods_button_style=$tb game_menu_button_style=$gb mod_count_location=$loc quick_configure=$qc update_checker=$uc update_channel=$ch"
+}

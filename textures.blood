@@ -1,0 +1,645 @@
+namespace modmenu
+
+// Canonical sprite paths, `xxh64` sprite keys, integer-pixel-snapped drawing
+// helpers, notched pixel-art badges, icon overlays, and UTF-8-safe text
+// trimming and word wrapping built strictly on `marrow.Ui` and `kit_vanilla`.
+
+/// Mod Menu's own 16x16 icon VFS path.
+pub const TEX_ICON_MODMENU: str = "assets/modmenu/icon.png"
+/// Stylized 9x9 Minecraft grass icon VFS path (MIT, upstream Mod Menu).
+pub const TEX_ICON_MINECRAFT: str = "assets/modmenu/minecraft_icon.png"
+/// Marrow 64x64 brand icon VFS path (MIT, MarrowMC/marrow).
+pub const TEX_ICON_MARROW: str = "assets/modmenu/marrow_icon.png"
+/// Java 16x16 transparent icon VFS path (MIT, upstream Mod Menu).
+pub const TEX_ICON_JAVA: str = "assets/modmenu/java_icon.png"
+/// Fallback 16x16 unknown-mod icon VFS path.
+pub const TEX_ICON_UNKNOWN: str = "assets/modmenu/unknown_icon.png"
+/// Fallback 16x16 virtual-parent icon VFS path.
+pub const TEX_ICON_UNKNOWN_PARENT: str = "assets/modmenu/unknown_parent.png"
+/// Quick-configure 256x256 hover overlay sheet (32x32 tiles at `(0,0)` and `(0,32)`).
+pub const TEX_MOD_CONFIGURATION: str = "assets/modmenu/textures/gui/mod_configuration.png"
+/// Parent-mod 256x256 expand/collapse overlay sheet (32x32 tiles at `x=0/32, y=0/32`).
+pub const TEX_PARENT_MOD: str = "assets/modmenu/textures/gui/parent_mod.png"
+
+/// Configure button 20x20 sprite (enabled).
+pub const SPR_CFG_ENABLED: str = "assets/modmenu/textures/gui/sprites/configure/enabled.png"
+/// Configure button 20x20 sprite (disabled).
+pub const SPR_CFG_DISABLED: str = "assets/modmenu/textures/gui/sprites/configure/disabled.png"
+/// Configure button 20x20 sprite (focused/hovered).
+pub const SPR_CFG_FOCUSED: str = "assets/modmenu/textures/gui/sprites/configure/focused.png"
+
+/// Filters button 20x20 sprite (enabled).
+pub const SPR_FLT_ENABLED: str = "assets/modmenu/textures/gui/sprites/filters/enabled.png"
+/// Filters button 20x20 sprite (disabled).
+pub const SPR_FLT_DISABLED: str = "assets/modmenu/textures/gui/sprites/filters/disabled.png"
+/// Filters button 20x20 sprite (focused/hovered).
+pub const SPR_FLT_FOCUSED: str = "assets/modmenu/textures/gui/sprites/filters/focused.png"
+
+/// Mods button 20x20 sprite (enabled).
+pub const SPR_MODS_ENABLED: str = "assets/modmenu/textures/gui/sprites/mods/enabled.png"
+/// Mods button 20x20 sprite (disabled).
+pub const SPR_MODS_DISABLED: str = "assets/modmenu/textures/gui/sprites/mods/disabled.png"
+/// Mods button 20x20 sprite (focused/hovered).
+pub const SPR_MODS_FOCUSED: str = "assets/modmenu/textures/gui/sprites/mods/focused.png"
+
+/// Vanilla update-indicator sprite path (referenced only; zero Mojang pixels bundled).
+pub const SPR_VANILLA_UPDATE: str = "minecraft:textures/gui/sprites/icon/trial_available.png"
+/// Vanilla error overlay sprite path (referenced only; zero Mojang pixels bundled).
+pub const SPR_VANILLA_ERROR: str = "minecraft:textures/gui/sprites/world_list/error.png"
+/// Vanilla highlighted error overlay sprite path (referenced only; zero Mojang pixels bundled).
+pub const SPR_VANILLA_ERROR_HI: str = "minecraft:textures/gui/sprites/world_list/error_highlighted.png"
+
+/// Full-sprite `src` rect clamped by `ui.draw_sprite_subrect` to the sprite's true texel size.
+pub const FULL_SPRITE_SRC: f32 = 2048.0f32
+
+/// Shared neutral deepslate palette (`0xRRGGBBAA`, strictly achromatic per `DESIGN_BIBLE.md`).
+pub const COL_BACKDROP: u32 = 0x101010E8u32
+/// Header and footer band fill (`0xRRGGBBAA`).
+pub const COL_BAND: u32 = 0x1A1A1AF2u32
+/// Dark 1px separator line (`0xRRGGBBAA`).
+pub const COL_SEP_DARK: u32 = 0x080808FFu32
+/// Subtle light 1px separator line (`0xRRGGBBAA`).
+pub const COL_SEP_LIGHT: u32 = 0x363636FFu32
+/// Primary white text (`0xRRGGBBAA`).
+pub const COL_TEXT_WHITE: u32 = 0xFFFFFFFFu32
+/// Secondary light-gray text (`0xRRGGBBAA`, upstream `0xFFAAAAAA`).
+pub const COL_TEXT_GRAY: u32 = 0xAAAAAAFFu32
+/// Muted summary/version text (`0xRRGGBBAA`, slightly brighter than `0x808080` for dark-well legibility).
+pub const COL_TEXT_MUTED: u32 = 0x8C8C8CFFu32
+/// Section heading text in the details pane (`0xRRGGBBAA`).
+pub const COL_TEXT_HEADING: u32 = 0xE2E2E2FFu32
+/// Clickable hyperlink text with full alpha (`0xRRGGBBAA`).
+pub const COL_LINK_RGBA: u32 = 0x6E9BFFFFu32
+/// Hovered hyperlink text (`0xRRGGBBAA`).
+pub const COL_LINK_HOVER_RGBA: u32 = 0xA6C4FFFFu32
+/// Warning/gold text (`0xRRGGBBAA`).
+pub const COL_GOLD: u32 = 0xFFAA00FFu32
+/// Error/danger red text (`0xRRGGBBAA`).
+pub const COL_RED: u32 = 0xFF5555FFu32
+/// Success/ok green text (`0xRRGGBBAA`).
+pub const COL_GREEN: u32 = 0x6EE07AFFu32
+/// Selected list row interior (`0xRRGGBBAA`).
+pub const COL_ROW_SEL_BG: u32 = 0x0E0E0EFFu32
+/// Selected list row border when list is focused (`0xRRGGBBAA`).
+pub const COL_ROW_SEL_BD_FOCUS: u32 = 0xFFFFFFFFu32
+/// Selected list row border when search box is focused (`0xRRGGBBAA`).
+pub const COL_ROW_SEL_BD: u32 = 0x909090FFu32
+/// Hovered unselected list row tint (`0xRRGGBBAA`).
+pub const COL_ROW_HOVER: u32 = 0xFFFFFF14u32
+/// Tree connector line color for `ChildEntry` (upstream `0xFFA0A0A0`).
+pub const COL_TREE_LINE: u32 = 0xA0A0A0FFu32
+/// Hover veil over a list row icon (upstream `0xA0909090`).
+pub const COL_ICON_VEIL: u32 = 0x909090A0u32
+/// Modal backdrop dim (`0xRRGGBBAA`).
+pub const COL_MODAL_DIM: u32 = 0x000000B0u32
+
+/// Icon button glyph kind.
+@derive(Copy, Eq)
+pub enum IconBtnKind {
+    /// Configure sliders icon.
+    Configure
+    /// Filter funnel icon.
+    Filters
+    /// Mods list icon.
+    Mods
+}
+
+/// Returns the smaller of two finite `f32` values.
+@budget(max_heap_allocs: 0)
+pub fn min_f32(a: f32, b: f32) -> f32 {
+    if a < b { a } else { b }
+}
+
+/// Returns the larger of two finite `f32` values.
+@budget(max_heap_allocs: 0)
+pub fn max_f32(a: f32, b: f32) -> f32 {
+    if a > b { a } else { b }
+}
+
+/// Clamps `x` to `[lo, hi]`.
+@budget(max_heap_allocs: 0)
+pub fn clamp_f32(x: f32, lo: f32, hi: f32) -> f32 {
+    if !std.f32.is_finite(x) || x < lo {
+        lo
+    } else if x > hi {
+        hi
+    } else {
+        x
+    }
+}
+
+/// Snaps a float coordinate to the nearest integer logical pixel (floor).
+@budget(max_heap_allocs: 0)
+pub fn px(v: f32) -> f32 {
+    if std.f32.is_finite(v) { std.f32.floor(v) } else { 0.0f32 }
+}
+
+/// Draws a sharp, integer-pixel-snapped solid rectangle (`radius_px == 0`).
+pub fn fill_rect(x: f32, y: f32, w: f32, h: f32, rgba: u32) needs { marrow.Ui } {
+    let sx: f32 = px(x)
+    let sy: f32 = px(y)
+    let sw: f32 = px(w)
+    let sh: f32 = px(h)
+    if sw <= 0.0f32 || sh <= 0.0f32 || (rgba & 0xFFu32) == 0u32 {
+        return
+    }
+    marrow.Ui.surface(
+        marrow.rect(sx, sy, sw, sh),
+        marrow.SurfaceStyle {
+            mode: marrow.SURF_SOLID_RECT
+            rgba0: rgba
+            rgba1: 0u32
+            radius_px: 0u8
+            border_half_px: 0u8
+            uv: (0u16, 0u16, 0u16, 0u16)
+            aux: (0u8, 0u8, 0u8, 0u8)
+            flags: 0u8
+        },
+    )
+}
+
+/// Draws a crisp 1px outer rectangular border using 4 solid snapped rects (`radius_px == 0`).
+pub fn frame_1px(x: f32, y: f32, w: f32, h: f32, rgba: u32) needs { marrow.Ui } {
+    let sx: f32 = px(x)
+    let sy: f32 = px(y)
+    let sw: f32 = px(w)
+    let sh: f32 = px(h)
+    if sw < 1.0f32 || sh < 1.0f32 || (rgba & 0xFFu32) == 0u32 {
+        return
+    }
+    fill_rect(sx, sy, sw, 1.0f32, rgba)
+    if sh > 1.0f32 {
+        fill_rect(sx, sy + sh - 1.0f32, sw, 1.0f32, rgba)
+    }
+    if sh > 2.0f32 {
+        fill_rect(sx, sy + 1.0f32, 1.0f32, sh - 2.0f32, rgba)
+        if sw > 1.0f32 {
+            fill_rect(sx + sw - 1.0f32, sy + 1.0f32, 1.0f32, sh - 2.0f32, rgba)
+        }
+    }
+}
+
+/// Returns the active pixel font line height (defaults to `9.0` if non-finite).
+pub fn ui_line_h() -> f32 needs { marrow.Ui } {
+    let h: f32 = marrow.Ui.line_height(0u8, 1.0f32)
+    if std.f32.is_finite(h) && h >= 6.0f32 { px(h) } else { 9.0f32 }
+}
+
+/// Measures `text` in logical GUI pixels with `GLYPH_FLAG_RICH` when `rich` is `true`.
+pub fn measure_px(text: str, rich: bool) -> f32 needs { marrow.Ui } {
+    if text.is_empty() {
+        return 0.0f32
+    }
+    let flags: u8 = if rich { marrow.GLYPH_FLAG_RICH } else { 0u8 }
+    let w: f32 = marrow.Ui.measure_text(text, 0u8, 1.0f32, flags)
+    if std.f32.is_finite(w) && w > 0.0f32 { std.f32.ceil(w) } else { 0.0f32 }
+}
+
+/// Draws a single line of pixel-snapped text (no semantic node unless `id` is non-empty).
+pub fn draw_text(id: str, text: str, x: f32, y: f32, rgba: u32, shadow: bool, rich: bool) needs { marrow.Ui } {
+    if text.is_empty() || (rgba & 0xFFu32) == 0u32 {
+        return
+    }
+    let flags: u8 = 0u8
+    if shadow { flags = flags | marrow.GLYPH_FLAG_SHADOW }
+    if rich { flags = flags | marrow.GLYPH_FLAG_RICH }
+    if id.is_empty() { flags = flags | marrow.GLYPH_FLAG_NO_NODE }
+    marrow.Ui.glyph_run(id, text, px(x), px(y), 0u8, 1.0f32, rgba, flags)
+}
+
+/// Draws horizontally centered text around `cx`.
+pub fn draw_centered_text(id: str, text: str, cx: f32, y: f32, rgba: u32, shadow: bool) needs { marrow.Ui } {
+    let w: f32 = measure_px(text, false)
+    draw_text(id, text, px(cx - w * 0.5f32), px(y), rgba, shadow, false)
+}
+
+/// Draws the shared full-viewport dark-deepslate menu backdrop with header/footer bands.
+pub fn draw_menu_backdrop(vw: f32, vh: f32, header_h: f32, footer_h: f32) needs { marrow.Ui } {
+    marrow.Ui.push_layer(.Bg)
+    fill_rect(0.0f32, 0.0f32, vw, vh, COL_BACKDROP)
+    if header_h > 0.0f32 {
+        fill_rect(0.0f32, 0.0f32, vw, header_h, COL_BAND)
+        fill_rect(0.0f32, header_h - 1.0f32, vw, 1.0f32, COL_SEP_DARK)
+        fill_rect(0.0f32, header_h, vw, 1.0f32, COL_SEP_LIGHT)
+    }
+    if footer_h > 0.0f32 && vh > footer_h {
+        let fy: f32 = vh - footer_h
+        fill_rect(0.0f32, fy, vw, footer_h, COL_BAND)
+        fill_rect(0.0f32, fy, vw, 1.0f32, COL_SEP_LIGHT)
+        fill_rect(0.0f32, fy - 1.0f32, vw, 1.0f32, COL_SEP_DARK)
+    }
+    marrow.Ui.pop_layer()
+    marrow.Ui.capture_mouse()
+}
+
+/// Draws a 1px-notched pixel-art badge matching upstream `DrawingUtil.drawBadge`.
+/// Returns the total rendered width (including the 1px right border).
+pub fn draw_badge(
+    x: f32,
+    y: f32,
+    label: str,
+    outline_rgba: u32,
+    fill_rgba: u32,
+    text_rgba: u32,
+    lh: f32,
+) -> f32 needs { marrow.Ui } {
+    let tw: f32 = measure_px(label, false)
+    let tag_w: f32 = tw + 6.0f32
+    let sx: f32 = px(x)
+    let sy: f32 = px(y)
+    let bh: f32 = px(lh) + 1.0f32
+    // Top and bottom 1px edges inset by 1px for crisp stepped corners.
+    fill_rect(sx + 1.0f32, sy - 1.0f32, tag_w - 1.0f32, 1.0f32, outline_rgba)
+    fill_rect(sx + 1.0f32, sy + bh, tag_w - 1.0f32, 1.0f32, outline_rgba)
+    // Left and right 1px edges.
+    fill_rect(sx, sy, 1.0f32, bh, outline_rgba)
+    fill_rect(sx + tag_w, sy, 1.0f32, bh, outline_rgba)
+    // Interior fill.
+    fill_rect(sx + 1.0f32, sy, tag_w - 1.0f32, bh, fill_rgba)
+    let tx: f32 = px(sx + 1.0f32 + (tag_w - 1.0f32 - tw) * 0.5f32)
+    draw_text("", label, tx, sy + 1.0f32, text_rgba, false, false)
+    tag_w + 1.0f32
+}
+
+/// Draws all built-in and custom badges for `m` from `start_x` without exceeding `max_x`.
+pub fn draw_badges_row(m: ModRecord, lbl: Labels, start_x: f32, y: f32, max_x: f32, lh: f32) needs { marrow.Ui } {
+    let bx: f32 = px(start_x)
+    let order: [Badge; 9] = badge_order()
+    let i: u64 = 0u64
+    while i < 9u64 {
+        let b: Badge = order[i]
+        if (m.badges_mask & badge_bit(b)) != 0u32 {
+            let txt: str = badge_label(lbl, b)
+            let w: f32 = measure_px(txt, false) + 6.0f32
+            if bx + w + 1.0f32 <= max_x {
+                let (out_c, fill_c): (u32, u32) = badge_colors(b)
+                let _used: f32 = draw_badge(bx, y, txt, out_c, fill_c, BADGE_TEXT_RGBA, lh)
+                bx += w + 3.0f32
+            }
+        }
+        i += 1u64
+    }
+    let ci: u64 = 0u64
+    while ci < m.custom_badges.len() {
+        let txt: str = m.custom_badges[ci].label.clone()
+        if !txt.is_empty() {
+            let w: f32 = measure_px(txt, false) + 6.0f32
+            if bx + w + 1.0f32 <= max_x {
+                let _used: f32 = draw_badge(
+                    bx,
+                    y,
+                    txt,
+                    m.custom_badges[ci].outline_rgba,
+                    m.custom_badges[ci].fill_rgba,
+                    BADGE_TEXT_RGBA,
+                    lh,
+                )
+                bx += w + 3.0f32
+            }
+        }
+        ci += 1u64
+    }
+}
+
+/// Draws the 8x8 update-available badge, preferring vanilla `icon/trial_available`
+/// and falling back to a crisp pixel-art emerald/gold indicator when unavailable.
+pub fn draw_update_badge(x: f32, y: f32) needs { marrow.Ui } {
+    let sx: f32 = px(x)
+    let sy: f32 = px(y)
+    let dst: marrow.Rect = marrow.rect(sx, sy, 8.0f32, 8.0f32)
+    let src: marrow.Rect = marrow.rect(0.0f32, 0.0f32, FULL_SPRITE_SRC, FULL_SPRITE_SRC)
+    if marrow.Ui.sprite(prim.id_hash_full(SPR_VANILLA_UPDATE), src, dst, 0xFFFFFFFFu32) {
+        return
+    }
+    // Crisp 8x8 pixel-art diamond with upward arrow (no Mojang pixels).
+    fill_rect(sx + 1.0f32, sy, 6.0f32, 8.0f32, 0x0B2E13FFu32)
+    fill_rect(sx, sy + 1.0f32, 8.0f32, 6.0f32, 0x0B2E13FFu32)
+    fill_rect(sx + 1.0f32, sy + 1.0f32, 6.0f32, 6.0f32, 0x22B14CFFu32)
+    fill_rect(sx + 3.0f32, sy + 2.0f32, 2.0f32, 4.0f32, 0xFFFFFFFFu32)
+    fill_rect(sx + 2.0f32, sy + 3.0f32, 4.0f32, 1.0f32, 0xFFFFFFFFu32)
+}
+
+priv fn first_upper_ascii(s: str) -> str {
+    let raw: [u8] = s
+    let i: u64 = 0u64
+    while i < raw.len() {
+        let c: u8 = raw[i]
+        if c >= 'a' && c <= 'z' {
+            let b: [u8; 1] = [c - 32u8]
+            return try { std.text.from_utf8_slice(b)? } catch { std.Malformed { .. } => "?" }
+        }
+        if (c >= 'A' && c <= 'Z') || (c >= '0' && c <= '9') {
+            let b: [u8; 1] = [c]
+            return try { std.text.from_utf8_slice(b)? } catch { std.Malformed { .. } => "?" }
+        }
+        i += 1u64
+    }
+    "?"
+}
+
+/// Draws a deterministic beveled pixel-art fallback icon when a mod has no VFS PNG.
+pub fn draw_fallback_icon(mod_id: str, label: str, x: f32, y: f32, size: f32) needs { marrow.Ui } {
+    let sx: f32 = px(x)
+    let sy: f32 = px(y)
+    let sz: f32 = px(size)
+    if sz < 4.0f32 {
+        return
+    }
+    let (bg, hi, lo): (u32, u32, u32) = fallback_icon_palette(mod_id)
+    fill_rect(sx, sy, sz, sz, 0x0A0A0AFFu32)
+    fill_rect(sx + 1.0f32, sy + 1.0f32, sz - 2.0f32, sz - 2.0f32, bg)
+    fill_rect(sx + 1.0f32, sy + 1.0f32, sz - 2.0f32, 1.0f32, hi)
+    fill_rect(sx + 1.0f32, sy + 1.0f32, 1.0f32, sz - 2.0f32, hi)
+    fill_rect(sx + 1.0f32, sy + sz - 2.0f32, sz - 2.0f32, 1.0f32, lo)
+    fill_rect(sx + sz - 2.0f32, sy + 1.0f32, 1.0f32, sz - 2.0f32, lo)
+    let ch: str = first_upper_ascii(if label.is_empty() { mod_id } else { label })
+    let cw: f32 = measure_px(ch, false)
+    let lh: f32 = ui_line_h()
+    draw_text("", ch, px(sx + (sz - cw) * 0.5f32), px(sy + (sz - lh) * 0.5f32 + 1.0f32), COL_TEXT_WHITE, true, false)
+}
+
+/// Draws `m`'s square icon at `(x, y, size, size)`, including the `java` tinted
+/// background (`random_java_colors`) and deterministic fallback when absent.
+pub fn draw_mod_icon(m: ModRecord, x: f32, y: f32, size: f32, random_java_colors: bool) needs { marrow.Ui } {
+    let sx: f32 = px(x)
+    let sy: f32 = px(y)
+    let sz: f32 = px(size)
+    if sz <= 0.0f32 {
+        return
+    }
+    if m.id == "java" {
+        let bg: u32 = java_icon_bg_rgba(m.name, m.version, random_java_colors)
+        fill_rect(sx, sy, sz, sz, bg)
+    } else if m.id == "marrow" {
+        // Dark deepslate backing behind the transparent Marrow emblem.
+        fill_rect(sx, sy, sz, sz, 0x181012FFu32)
+    }
+    let dst: marrow.Rect = marrow.rect(sx, sy, sz, sz)
+    if m.icon_key != 0u64 {
+        let dim: f32 = if m.icon_dim > 0u32 { m.icon_dim.to_f32() } else { FULL_SPRITE_SRC }
+        let src: marrow.Rect = marrow.rect(0.0f32, 0.0f32, dim, dim)
+        if marrow.Ui.sprite(m.icon_key, src, dst, 0xFFFFFFFFu32) {
+            return
+        }
+    }
+    // Partial slots or missing sprites without `unknown_icon.png` loaded get a deterministic tile.
+    let fb_path: str = if !m.is_real { TEX_ICON_UNKNOWN_PARENT } else { TEX_ICON_UNKNOWN }
+    let fb_src: marrow.Rect = marrow.rect(0.0f32, 0.0f32, FULL_SPRITE_SRC, FULL_SPRITE_SRC)
+    if !m.is_partial_slot && marrow.Ui.sprite(prim.id_hash_full(fb_path), fb_src, dst, 0xFFFFFFFFu32) {
+        return
+    }
+    draw_fallback_icon(m.id, m.translated_name, sx, sy, sz)
+}
+
+/// Draws a 20x20 beveled `kit_vanilla` button overlaid with one of Mod Menu's 20x20 pixel sprites.
+/// Returns `(clicked, hovered)`.
+pub fn draw_icon_button(
+    th: kit_vanilla.VanillaTheme,
+    id: str,
+    kind: IconBtnKind,
+    enabled: bool,
+    active_highlight: bool,
+    r: marrow.Rect,
+) -> (bool, bool) needs { marrow.Ui } {
+    let sr: marrow.Rect = kit_vanilla.snap_rect(r)
+    let hovered: bool = marrow.Ui.hit_test(sr)
+    let clicked: bool = kit_vanilla.mc_button_sdk(th, id, "", enabled, sr)
+    if active_highlight && enabled {
+        frame_1px(sr.x, sr.y, sr.w, sr.h, 0xFFFFFFCCu32)
+    }
+    let path: str = match kind {
+        .Configure => if !enabled { SPR_CFG_DISABLED } else if hovered { SPR_CFG_FOCUSED } else { SPR_CFG_ENABLED },
+        .Filters => if !enabled { SPR_FLT_DISABLED } else if hovered || active_highlight { SPR_FLT_FOCUSED } else { SPR_FLT_ENABLED },
+        .Mods => if !enabled { SPR_MODS_DISABLED } else if hovered { SPR_MODS_FOCUSED } else { SPR_MODS_ENABLED },
+    }
+    let src: marrow.Rect = marrow.rect(0.0f32, 0.0f32, 20.0f32, 20.0f32)
+    if !marrow.Ui.sprite(prim.id_hash_full(path), src, sr, 0xFFFFFFFFu32) {
+        // Minimal crisp pixel fallback (used in SimHost or if VFS sprite is absent).
+        let fg: u32 = if !enabled { 0x6E6E6EFFu32 } else if hovered { 0xFFFFA0FFu32 } else { 0xE8E8E8FFu32 }
+        let x: f32 = sr.x
+        let y: f32 = sr.y
+        match kind {
+            .Configure => {
+                fill_rect(x + 4.0f32, y + 6.0f32, 12.0f32, 1.0f32, fg)
+                fill_rect(x + 6.0f32, y + 5.0f32, 2.0f32, 3.0f32, fg)
+                fill_rect(x + 4.0f32, y + 10.0f32, 12.0f32, 1.0f32, fg)
+                fill_rect(x + 11.0f32, y + 9.0f32, 2.0f32, 3.0f32, fg)
+                fill_rect(x + 4.0f32, y + 14.0f32, 12.0f32, 1.0f32, fg)
+                fill_rect(x + 7.0f32, y + 13.0f32, 2.0f32, 3.0f32, fg)
+            },
+            .Filters => {
+                fill_rect(x + 4.0f32, y + 5.0f32, 12.0f32, 2.0f32, fg)
+                fill_rect(x + 6.0f32, y + 7.0f32, 8.0f32, 2.0f32, fg)
+                fill_rect(x + 8.0f32, y + 9.0f32, 4.0f32, 2.0f32, fg)
+                fill_rect(x + 9.0f32, y + 11.0f32, 2.0f32, 4.0f32, fg)
+            },
+            .Mods => {
+                fill_rect(x + 4.0f32, y + 5.0f32, 12.0f32, 2.0f32, fg)
+                fill_rect(x + 4.0f32, y + 9.0f32, 12.0f32, 2.0f32, fg)
+                fill_rect(x + 4.0f32, y + 13.0f32, 12.0f32, 2.0f32, fg)
+            },
+        }
+    }
+    (clicked, hovered)
+}
+
+/// Draws the quick-configure (or config-error) hover overlay on a list row's icon.
+pub fn draw_quick_config_overlay(x: f32, y: f32, size: f32, hover_icon: bool, is_error: bool) needs { marrow.Ui } {
+    let sx: f32 = px(x)
+    let sy: f32 = px(y)
+    let sz: f32 = px(size)
+    fill_rect(sx, sy, sz, sz, COL_ICON_VEIL)
+    let dst: marrow.Rect = marrow.rect(sx, sy, sz, sz)
+    if is_error {
+        let ep: str = if hover_icon { SPR_VANILLA_ERROR_HI } else { SPR_VANILLA_ERROR }
+        if !marrow.Ui.sprite(prim.id_hash_full(ep), marrow.rect(0.0f32, 0.0f32, FULL_SPRITE_SRC, FULL_SPRITE_SRC), dst, 0xFFFFFFFFu32) {
+            let col: u32 = if hover_icon { 0xFF7777FFu32 } else { 0xDD3333FFu32 }
+            let cx: f32 = px(sx + sz * 0.5f32) - 1.0f32
+            fill_rect(cx, sy + 4.0f32, 2.0f32, max_f32(2.0f32, sz - 12.0f32), col)
+            fill_rect(cx, sy + sz - 6.0f32, 2.0f32, 2.0f32, col)
+        }
+        return
+    }
+    let v: f32 = if hover_icon { 32.0f32 } else { 0.0f32 }
+    let src: marrow.Rect = marrow.rect(0.0f32, v, 32.0f32, 32.0f32)
+    let _ok: bool = marrow.Ui.sprite(prim.id_hash_full(TEX_MOD_CONFIGURATION), src, dst, 0xFFFFFFFFu32)
+}
+
+/// Draws the expand/collapse arrow hover overlay on a `ParentEntry` icon.
+pub fn draw_parent_overlay(x: f32, y: f32, size: f32, expanded: bool, hover_icon: bool) needs { marrow.Ui } {
+    let sx: f32 = px(x)
+    let sy: f32 = px(y)
+    let sz: f32 = px(size)
+    fill_rect(sx, sy, sz, sz, COL_ICON_VEIL)
+    let u: f32 = if expanded { 32.0f32 } else { 0.0f32 }
+    let v: f32 = if hover_icon { 32.0f32 } else { 0.0f32 }
+    let src: marrow.Rect = marrow.rect(u, v, 32.0f32, 32.0f32)
+    let dst: marrow.Rect = marrow.rect(sx, sy, sz, sz)
+    let _ok: bool = marrow.Ui.sprite(prim.id_hash_full(TEX_PARENT_MOD), src, dst, 0xFFFFFFFFu32)
+}
+
+/// Draws the small teal notched child-count badge in the bottom-right corner of a `ParentEntry` icon.
+pub fn draw_child_count_badge(icon_x: f32, icon_y: f32, icon_size: f32, shown: u32, total: u32, lh: f32) needs { marrow.Ui } {
+    let txt: str = if shown == total { "$shown" } else { "$shown/$total" }
+    let tw: f32 = max_f32(0.0f32, measure_px(txt, false) - 1.0f32)
+    let bh: f32 = px(lh)
+    let bw: f32 = max_f32(bh, tw + 4.0f32)
+    let bx: f32 = px(icon_x + icon_size - bw)
+    let by: f32 = px(icon_y + icon_size - bh)
+    let out_c: u32 = 0x107454FFu32
+    let fill_c: u32 = 0x093929FFu32
+    fill_rect(bx + 1.0f32, by, bw - 2.0f32, 1.0f32, out_c)
+    fill_rect(bx + 1.0f32, by + bh - 1.0f32, bw - 2.0f32, 1.0f32, out_c)
+    fill_rect(bx, by + 1.0f32, 1.0f32, bh - 2.0f32, out_c)
+    fill_rect(bx + bw - 1.0f32, by + 1.0f32, 1.0f32, bh - 2.0f32, out_c)
+    fill_rect(bx + 1.0f32, by + 1.0f32, bw - 2.0f32, bh - 2.0f32, fill_c)
+    draw_text("", txt, px(bx + (bw - tw) * 0.5f32), by + 1.0f32, BADGE_TEXT_RGBA, false, false)
+}
+
+/// Trims `text` on UTF-8 char boundaries so it fits within `max_w`, appending `"..."` when truncated.
+pub fn trim_text_ellipsis(text: str, max_w: f32) -> str needs { marrow.Ui } {
+    if text.is_empty() || max_w <= 0.0f32 {
+        return ""
+    }
+    if measure_px(text, false) <= max_w {
+        return text.clone()
+    }
+    let ell_w: f32 = measure_px("...", false)
+    if max_w <= ell_w {
+        return "..."
+    }
+    let target: f32 = max_w - ell_w
+    let lo: u64 = 0u64
+    let hi: u64 = text.len()
+    let best: u64 = 0u64
+    while lo < hi {
+        let mid: u64 = text.floor_char_boundary(lo + (hi - lo + 1u64) / 2u64)
+        if mid <= lo {
+            break
+        }
+        let seg: str = text[0u64..mid].clone()
+        if measure_px(seg, false) <= target {
+            best = mid
+            lo = mid
+        } else {
+            hi = mid - 1u64
+        }
+    }
+    let pfx: str = text[0u64..best].clone()
+    "${pfx}..."
+}
+
+priv fn wrap_single_paragraph(para: str, max_w: f32, rich: bool, mut out: Vec<str>) needs { marrow.Ui } {
+    if para.is_empty() {
+        out.push("")
+        return
+    }
+    if max_w <= 8.0f32 || measure_px(para, rich) <= max_w {
+        out.push(para.clone())
+        return
+    }
+    let raw: [u8] = para
+    let n: u64 = raw.len()
+    let line_start: u64 = 0u64
+    while line_start < n {
+        // Find furthest UTF-8 boundary fitting in `max_w`.
+        let lo: u64 = line_start
+        let hi: u64 = n
+        let fit: u64 = line_start
+        let rest: str = para[line_start..n].clone()
+        if measure_px(rest, rich) <= max_w {
+            out.push(move rest)
+            break
+        }
+        while lo < hi {
+            let mid: u64 = para.floor_char_boundary(lo + (hi - lo + 1u64) / 2u64)
+            if mid <= lo {
+                break
+            }
+            let cand: str = para[line_start..mid].clone()
+            if measure_px(cand, rich) <= max_w {
+                fit = mid
+                lo = mid
+            } else {
+                hi = mid - 1u64
+            }
+        }
+        if fit <= line_start {
+            // Always advance at least one UTF-8 codepoint.
+            let step: u64 = line_start + 1u64
+            while step < n && !para.is_char_boundary(step) {
+                step += 1u64
+            }
+            fit = step
+        }
+        // Prefer breaking at the last space within `[line_start, fit]`.
+        let brk: u64 = fit
+        let skip_space: bool = false
+        let scan: u64 = fit
+        while scan > line_start {
+            if raw[scan - 1u64] == ' ' {
+                brk = scan - 1u64
+                skip_space = true
+                break
+            }
+            scan -= 1u64
+        }
+        if brk == line_start {
+            brk = fit
+            skip_space = false
+        }
+        out.push(para[line_start..brk].clone())
+        line_start = if skip_space { brk + 1u64 } else { brk }
+        while skip_space && line_start < n && raw[line_start] == ' ' {
+            line_start += 1u64
+        }
+    }
+}
+
+/// Splits `text` on newlines and wraps each paragraph to `max_w` logical GUI pixels.
+pub fn wrap_text_lines(text: str, max_w: f32, rich: bool) -> Vec<str> needs { marrow.Ui } {
+    let out: Vec<str> = Vec.new<str>()
+    if text.is_empty() {
+        return out
+    }
+    let raw: [u8] = text
+    let n: u64 = raw.len()
+    // Trim trailing newlines matching upstream `DrawingUtil.drawWrappedString`.
+    let end_n: u64 = n
+    while end_n > 0u64 && (raw[end_n - 1u64] == '\n' || raw[end_n - 1u64] == '\r') {
+        end_n -= 1u64
+    }
+    if end_n == 0u64 {
+        return out
+    }
+    let start: u64 = 0u64
+    let i: u64 = 0u64
+    while i <= end_n {
+        if i == end_n || raw[i] == '\n' {
+            let seg_end: u64 = if i > start && raw[i - 1u64] == '\r' { i - 1u64 } else { i }
+            let para: str = text[start..seg_end].clone()
+            wrap_single_paragraph(para, max_w, rich, mut out)
+            start = i + 1u64
+        }
+        i += 1u64
+    }
+    out
+}
+
+/// Draws up to `max_lines` wrapped lines of plain text, appending `"..."` when clipped.
+pub fn draw_wrapped_summary(text: str, x: f32, y: f32, wrap_w: f32, max_lines: u64, rgba: u32, lh: f32) needs { marrow.Ui } {
+    if text.is_empty() || wrap_w <= 8.0f32 || max_lines == 0u64 {
+        return
+    }
+    let lines: Vec<str> = wrap_text_lines(text, wrap_w, false)
+    let i: u64 = 0u64
+    while i < lines.len() && i < max_lines {
+        let line: str = if i + 1u64 == max_lines && lines.len() > max_lines {
+            trim_text_ellipsis("${lines[i]}...", wrap_w)
+        } else {
+            lines[i].clone()
+        }
+        draw_text("", line, x, y + i.to_f32() * lh, rgba, true, false)
+        i += 1u64
+    }
+}

@@ -1,0 +1,775 @@
+namespace modmenu
+
+// Mod search, sorting, visible-row tree flattening, mod-count text formatting,
+// and pure TitleScreen / PauseScreen button layout planners.
+
+/// Maximum search query byte length accepted by `ModsScreen`.
+pub const MAX_SEARCH_BYTES: u32 = 256u32
+
+/// Visible/total root mod and library counts for the `Showing ...` status line.
+@derive(Copy, Eq)
+pub struct ShowingCounts {
+    /// Visible non-library root mods in the current list.
+    pub mods_visible: u32
+    /// Total non-hidden, non-library root mods.
+    pub mods_total: u32
+    /// Visible library root mods in the current list.
+    pub libs_visible: u32
+    /// Total non-hidden library root mods permitted by `show_libraries`.
+    pub libs_total: u32
+}
+
+/// Computed placement for the `TitleScreen` Mods button (for `GAP-MM-04` wiring).
+@derive(Copy, Eq)
+pub struct TitleButtonPlan {
+    /// `false` when `modify_title_screen` is `false`.
+    pub enabled: bool
+    /// Active button style.
+    pub style: TitleMenuButtonStyle
+    /// Target button X coordinate in logical GUI pixels.
+    pub x: i32
+    /// Target button Y coordinate in logical GUI pixels.
+    pub y: i32
+    /// Target button width in logical GUI pixels.
+    pub width: i32
+    /// Target button height in logical GUI pixels (`20`).
+    pub height: i32
+    /// New width for the vanilla `menu.online` button (`0` when removed, `-1` unchanged).
+    pub realms_width: i32
+    /// Vertical shift magnitude applied above (`-shift`) and below (`+shift`) in `Classic` mode.
+    pub classic_half_shift: i32
+    /// Adjusted height passed to `RealmsNotificationsScreen.init(width, height)`.
+    pub realms_notif_height: i32
+    /// Total buttons in the centered 26.4 title icon row (`4` in `Icon` mode, `3` otherwise).
+    pub icon_row_count: i32
+    /// `true` when the `8x8` update badge should be drawn on the button.
+    pub show_update_badge: bool
+}
+
+/// Computed placement for the `PauseScreen` Mods button (for `GAP-MM-04` wiring).
+@derive(Copy, Eq)
+pub struct PauseButtonPlan {
+    /// `false` when `modify_game_menu` is `false`.
+    pub enabled: bool
+    /// Active button style.
+    pub style: GameMenuButtonStyle
+    /// Button width (`20` for `Icon`, `204` for `Insert`).
+    pub width: i32
+    /// Button height (`20`).
+    pub height: i32
+    /// `true` when the `8x8` update badge should be drawn on the button.
+    pub show_update_badge: bool
+}
+
+/// Exact replica of `TitleScreen.getHorizontalPosition(currentButton, numberOfButtons, buttonWidth)`
+/// verified via `javap -c` on Minecraft `26.4.1` (`current_button` is 1-based).
+@budget(max_heap_allocs: 0)
+pub fn title_icon_horizontal_pos(screen_w: i32, current_button: i32, num_buttons: i32, button_w: i32) -> i32 {
+    let total: i32 = num_buttons * button_w + (num_buttons - 1i32) * 4i32
+    screen_w / 2i32 - total / 2i32 + (current_button - 1i32) * (button_w + 4i32)
+}
+
+/// Computes the `TitleScreen` button plan matching upstream `MixinTitleScreen` and `ModMenuEventHandler`.
+@budget(max_heap_allocs: 0)
+pub fn plan_title_button(
+    cfg: Config,
+    screen_w: i32,
+    screen_h: i32,
+    realms_x: i32,
+    realms_y: i32,
+    realms_w: i32,
+    icon_row_y: i32,
+    base_icon_count: i32,
+    has_updates: bool,
+) -> TitleButtonPlan {
+    let badge: bool = cfg.button_update_badge && has_updates
+    if !cfg.modify_title_screen {
+        return TitleButtonPlan {
+            enabled: false
+            style: cfg.mods_button_style
+            x: 0i32
+            y: 0i32
+            width: 0i32
+            height: 0i32
+            realms_width: -1i32
+            classic_half_shift: 0i32
+            realms_notif_height: screen_h
+            icon_row_count: base_icon_count
+            show_update_badge: false
+        }
+    }
+    match cfg.mods_button_style {
+        .Classic => {
+            // `menu.online` shifts up by 12, then Mods sits at shifted_y + 24.
+            let shifted_realms_y: i32 = realms_y - 12i32
+            TitleButtonPlan {
+                enabled: true
+                style: .Classic
+                x: screen_w / 2i32 - 100i32
+                y: shifted_realms_y + 24i32
+                width: 200i32
+                height: 20i32
+                realms_width: -1i32
+                classic_half_shift: 12i32
+                realms_notif_height: screen_h - 51i32
+                icon_row_count: base_icon_count
+                show_update_badge: badge
+            }
+        },
+        .ReplaceRealms => TitleButtonPlan {
+            enabled: true
+            style: .ReplaceRealms
+            x: realms_x
+            y: realms_y
+            width: realms_w
+            height: 20i32
+            realms_width: 0i32
+            classic_half_shift: 0i32
+            realms_notif_height: -99999i32
+            icon_row_count: base_icon_count
+            show_update_badge: badge
+        },
+        .Shrink => TitleButtonPlan {
+            enabled: true
+            style: .Shrink
+            x: screen_w / 2i32 + 2i32
+            y: realms_y
+            width: 98i32
+            height: 20i32
+            realms_width: 98i32
+            classic_half_shift: 0i32
+            realms_notif_height: -99999i32
+            icon_row_count: base_icon_count
+            show_update_badge: badge
+        },
+        .Icon => {
+            let n: i32 = base_icon_count + 1i32
+            TitleButtonPlan {
+                enabled: true
+                style: .Icon
+                x: title_icon_horizontal_pos(screen_w, n, n, 20i32)
+                y: icon_row_y
+                width: 20i32
+                height: 20i32
+                realms_width: -1i32
+                classic_half_shift: 0i32
+                realms_notif_height: screen_h
+                icon_row_count: n
+                show_update_badge: badge
+            }
+        },
+    }
+}
+
+/// Computes the `PauseScreen` button plan matching upstream `MixinPauseScreen`.
+@budget(max_heap_allocs: 0)
+pub fn plan_pause_button(cfg: Config, has_updates: bool) -> PauseButtonPlan {
+    if !cfg.modify_game_menu {
+        return PauseButtonPlan {
+            enabled: false
+            style: cfg.game_menu_button_style
+            width: 0i32
+            height: 0i32
+            show_update_badge: false
+        }
+    }
+    let w: i32 = match cfg.game_menu_button_style {
+        .Insert => 204i32,
+        .Icon => 20i32,
+    }
+    PauseButtonPlan {
+        enabled: true
+        style: cfg.game_menu_button_style
+        width: w
+        height: 20i32
+        show_update_badge: cfg.button_update_badge && has_updates
+    }
+}
+
+/// Builds the Mods button text matching upstream `ModMenu.createModsButtonText(title)`.
+pub fn create_mods_button_text(lbl: Labels, cfg: Config, count: u32, is_title: bool) -> str {
+    if !mod_count_on_mods_button(cfg.mod_count_location) {
+        return lbl.title.clone()
+    }
+    let count_s: str = format_number_root(count.to_u64())
+    let is_short: bool = if is_title {
+        title_style_short_text(cfg.mods_button_style)
+    } else {
+        game_menu_style_short_text(cfg.game_menu_button_style)
+    }
+    let suffix: str = if is_short {
+        format_1(lbl.loaded_short, count_s)
+    } else if cfg.easter_eggs && count == 69u32 {
+        format_1(lbl.loaded_69, count_s)
+    } else if cfg.easter_eggs && count == 420u32 {
+        format_1(lbl.loaded_420, count_s)
+    } else {
+        format_1(lbl.loaded, count_s)
+    }
+    "${lbl.title} $suffix"
+}
+
+/// Builds the `TitleScreen` bottom-left version suffix (for example `" (5 Mods)"`),
+/// or `""` when `modify_title_screen` is `false` or `mod_count_location` excludes the title screen.
+pub fn create_title_count_suffix(lbl: Labels, cfg: Config, count: u32) -> str {
+    if !cfg.modify_title_screen || !mod_count_on_title_screen(cfg.mod_count_location) {
+        return ""
+    }
+    let count_s: str = format_number_root(count.to_u64())
+    if cfg.easter_eggs && count == 69u32 {
+        format_1(lbl.mods_69, count_s)
+    } else if cfg.easter_eggs && count == 420u32 {
+        format_1(lbl.mods_420, count_s)
+    } else if count == 1u32 {
+        format_1(lbl.mods_1, count_s)
+    } else {
+        format_1(lbl.mods_n, count_s)
+    }
+}
+
+/// Zero-allocation case-insensitive ASCII substring search.
+@budget(max_heap_allocs: 0)
+pub fn contains_ci_bytes(hay: [u8], needle: [u8], n_lo: u64, n_hi: u64) -> bool {
+    if n_hi <= n_lo {
+        return true
+    }
+    let nlen: u64 = n_hi - n_lo
+    let hlen: u64 = hay.len()
+    if nlen > hlen {
+        return false
+    }
+    let last: u64 = hlen - nlen
+    let i: u64 = 0u64
+    while i <= last {
+        let j: u64 = 0u64
+        let ok: bool = true
+        while j < nlen {
+            if ascii_lower_byte(hay[i + j]) != ascii_lower_byte(needle[n_lo + j]) {
+                ok = false
+                break
+            }
+            j += 1u64
+        }
+        if ok {
+            return true
+        }
+        i += 1u64
+    }
+    false
+}
+
+@budget(max_heap_allocs: 0)
+priv fn slice_eq_ci(raw: [u8], lo: u64, hi: u64, lower: str) -> bool {
+    let tb: [u8] = lower
+    if hi < lo || hi - lo != tb.len() {
+        return false
+    }
+    let i: u64 = 0u64
+    while i < tb.len() {
+        if ascii_lower_byte(raw[lo + i]) != tb[i] {
+            return false
+        }
+        i += 1u64
+    }
+    true
+}
+
+/// Zero-allocation case-insensitive ASCII lexicographic comparison.
+@budget(max_heap_allocs: 0)
+pub fn cmp_ascii_ci(a: str, b: str) -> Ordering {
+    let ab: [u8] = a
+    let bb: [u8] = b
+    let min_n: u64 = if ab.len() < bb.len() { ab.len() } else { bb.len() }
+    let i: u64 = 0u64
+    while i < min_n {
+        let ca: u8 = ascii_lower_byte(ab[i])
+        let cb: u8 = ascii_lower_byte(bb[i])
+        if ca < cb {
+            return .Less
+        }
+        if ca > cb {
+            return .Greater
+        }
+        i += 1u64
+    }
+    if ab.len() < bb.len() {
+        .Less
+    } else if ab.len() > bb.len() {
+        .Greater
+    } else {
+        .Equal
+    }
+}
+
+@budget(max_heap_allocs: 0)
+priv fn author_matches_bytes(m: ModRecord, q: [u8], lo: u64, hi: u64) -> bool {
+    let i: u64 = 0u64
+    while i < m.authors.len() {
+        if contains_ci_bytes(m.authors[i], q, lo, hi) {
+            return true
+        }
+        i += 1u64
+    }
+    false
+}
+
+@budget(max_heap_allocs: 0)
+priv fn badge_terms_match(m: ModRecord, lbl: Labels, q: [u8], lo: u64, hi: u64) -> bool {
+    let bm: u32 = m.badges_mask
+    if (bm & BADGE_LIBRARY) != 0u32 && contains_ci_bytes(lbl.st_library, q, lo, hi) { return true }
+    if (bm & BADGE_CLIENT) != 0u32 && contains_ci_bytes(lbl.st_clientside, q, lo, hi) { return true }
+    if (bm & BADGE_SERVER) != 0u32 && contains_ci_bytes(lbl.st_serverside, q, lo, hi) { return true }
+    if (bm & BADGE_DEPRECATED) != 0u32 && contains_ci_bytes(lbl.st_deprecated, q, lo, hi) { return true }
+    if (bm & BADGE_MODPACK) != 0u32 && contains_ci_bytes(lbl.st_modpack, q, lo, hi) { return true }
+    if (bm & BADGE_MARROW) != 0u32 && contains_ci_bytes(lbl.st_marrow, q, lo, hi) { return true }
+    if (bm & BADGE_QUARANTINED) != 0u32 && contains_ci_bytes(lbl.st_quarantined, q, lo, hi) { return true }
+    if (bm & BADGE_SIDELOADED) != 0u32 && contains_ci_bytes(lbl.st_sideloaded, q, lo, hi) { return true }
+    let ci: u64 = 0u64
+    while ci < m.custom_badges.len() {
+        if contains_ci_bytes(m.custom_badges[ci].label, q, lo, hi) {
+            return true
+        }
+        ci += 1u64
+    }
+    false
+}
+
+@budget(max_heap_allocs: 0)
+priv fn match_at_token(m: ModRecord, cfg: Config, error_ids: [str], q: [u8], lo: u64, hi: u64) -> bool {
+    // `q[lo..hi]` starts after '@'.
+    if hi <= lo {
+        return true
+    }
+    let bm: u32 = m.badges_mask
+    if slice_eq_ci(q, lo, hi, "library") || slice_eq_ci(q, lo, hi, "lib") || slice_eq_ci(q, lo, hi, "api") {
+        return (bm & BADGE_LIBRARY) != 0u32
+    }
+    if slice_eq_ci(q, lo, hi, "client") || slice_eq_ci(q, lo, hi, "clientside") {
+        return (bm & BADGE_CLIENT) != 0u32
+    }
+    if slice_eq_ci(q, lo, hi, "server") || slice_eq_ci(q, lo, hi, "serverside") {
+        return (bm & BADGE_SERVER) != 0u32
+    }
+    if slice_eq_ci(q, lo, hi, "deprecated") {
+        return (bm & BADGE_DEPRECATED) != 0u32
+    }
+    if slice_eq_ci(q, lo, hi, "modpack") || slice_eq_ci(q, lo, hi, "pack") {
+        return (bm & BADGE_MODPACK) != 0u32
+    }
+    if slice_eq_ci(q, lo, hi, "minecraft") || slice_eq_ci(q, lo, hi, "vanilla") {
+        return (bm & BADGE_MINECRAFT) != 0u32
+    }
+    if slice_eq_ci(q, lo, hi, "marrow") {
+        return (bm & BADGE_MARROW) != 0u32
+    }
+    if slice_eq_ci(q, lo, hi, "quarantined") || slice_eq_ci(q, lo, hi, "trapped") {
+        return m.quarantined || (bm & BADGE_QUARANTINED) != 0u32
+    }
+    if slice_eq_ci(q, lo, hi, "sideloaded") || slice_eq_ci(q, lo, hi, "external") {
+        return (bm & BADGE_SIDELOADED) != 0u32
+    }
+    if slice_eq_ci(q, lo, hi, "configurable") || slice_eq_ci(q, lo, hi, "config") {
+        return mod_has_config(m, cfg, error_ids)
+    }
+    if slice_eq_ci(q, lo, hi, "update") || slice_eq_ci(q, lo, hi, "updates") || slice_eq_ci(q, lo, hi, "hasupdate") {
+        return mod_or_child_has_update(m, cfg)
+    }
+    // Otherwise match author or mod ID prefix.
+    author_matches_bytes(m, q, lo, hi) || contains_ci_bytes(m.id, q, lo, hi)
+}
+
+@budget(max_heap_allocs: 0)
+priv fn score_single_term(
+    m: ModRecord,
+    cfg: Config,
+    lbl: Labels,
+    error_ids: [str],
+    q: [u8],
+    lo: u64,
+    hi: u64,
+) -> u8 {
+    if hi <= lo {
+        return 1u8
+    }
+    if q[lo] == '@' {
+        return if match_at_token(m, cfg, error_ids, q, lo + 1u64, hi) { 2u8 } else { 0u8 }
+    }
+    let qlen: u64 = hi - lo
+    if contains_ci_bytes(m.name, q, lo, hi)
+        || contains_ci_bytes(m.translated_name, q, lo, hi)
+        || contains_ci_bytes(m.id, q, lo, hi)
+    {
+        return if qlen >= 3u64 { 2u8 } else { 1u8 }
+    }
+    let has_cfg: bool = mod_has_config(m, cfg, error_ids)
+    if contains_ci_bytes(m.description, q, lo, hi)
+        || contains_ci_bytes(m.translated_description, q, lo, hi)
+        || contains_ci_bytes(m.summary, q, lo, hi)
+        || author_matches_bytes(m, q, lo, hi)
+        || badge_terms_match(m, lbl, q, lo, hi)
+        || (has_cfg && contains_ci_bytes(lbl.st_configurable, q, lo, hi))
+        || (mod_has_update(m, cfg) && contains_ci_bytes(lbl.st_has_update, q, lo, hi))
+    {
+        return 1u8
+    }
+    0u8
+}
+
+@budget(max_heap_allocs: 0)
+priv fn query_has_at_token(q: [u8]) -> bool {
+    let i: u64 = 0u64
+    while i < q.len() {
+        if q[i] == '@' && (i == 0u64 || is_ascii_ws(q[i - 1u64])) {
+            return true
+        }
+        i += 1u64
+    }
+    false
+}
+
+@budget(max_heap_allocs: 0)
+priv fn score_mod_self(
+    m: ModRecord,
+    cfg: Config,
+    lbl: Labels,
+    error_ids: [str],
+    q: [u8],
+    allow_explicit_lib: bool,
+) -> u8 {
+    let has_cfg: bool = mod_has_config(m, cfg, error_ids)
+    if !cfg.config_mode && mod_is_hidden(m, cfg) {
+        return 0u8
+    }
+    if !allow_explicit_lib && library_visibility_hides(cfg.show_libraries, mod_is_library(m), has_cfg) {
+        return 0u8
+    }
+    if q.len() == 0u64 {
+        return 1u8
+    }
+    if !query_has_at_token(q) {
+        // Exact upstream `ModSearch.passesFilters` single-substring behavior.
+        return score_single_term(m, cfg, lbl, error_ids, q, 0u64, q.len())
+    }
+    // Space-separated AND matching when `@` filter tokens are present.
+    let i: u64 = 0u64
+    let n: u64 = q.len()
+    let best: u8 = 1u8
+    let saw_any: bool = false
+    while i < n {
+        while i < n && is_ascii_ws(q[i]) {
+            i += 1u64
+        }
+        if i >= n {
+            break
+        }
+        let start: u64 = i
+        while i < n && !is_ascii_ws(q[i]) {
+            i += 1u64
+        }
+        saw_any = true
+        let sc: u8 = score_single_term(m, cfg, lbl, error_ids, q, start, i)
+        if sc == 0u8 {
+            return 0u8
+        }
+        if sc > best {
+            best = sc
+        }
+    }
+    if saw_any { best } else { 1u8 }
+}
+
+/// Returns the search relevance score (`0` hidden/no match, `1` secondary match, `2` strong name/ID match)
+/// for `cat.mods[idx]`, allowing a parent to pass when any visible child matches.
+@budget(max_heap_allocs: 0)
+pub fn mod_search_score(
+    cat: ModCatalog,
+    idx: u32,
+    query: str,
+    cfg: Config,
+    lbl: Labels,
+    error_ids: [str],
+) -> u8 {
+    let iu: u64 = idx.to_u64()
+    if iu >= cat.mods.len() {
+        return 0u8
+    }
+    let q: [u8] = query
+    let has_cfg: bool = mod_has_config(cat.mods[iu], cfg, error_ids)
+    if !cfg.config_mode && mod_is_hidden(cat.mods[iu], cfg) {
+        return 0u8
+    }
+    if library_visibility_hides(cfg.show_libraries, mod_is_library(cat.mods[iu]), has_cfg) {
+        return 0u8
+    }
+    let self_sc: u8 = score_mod_self(cat.mods[iu], cfg, lbl, error_ids, q, false)
+    if self_sc > 0u8 {
+        return self_sc
+    }
+    // Flattened tree has depth 1, so no recursion is needed.
+    let kids: [u32] = cat.children_of[iu].view_of()
+    let ki: u64 = 0u64
+    while ki < kids.len() {
+        let cu: u64 = kids[ki].to_u64()
+        let csc: u8 = score_mod_self(cat.mods[cu], cfg, lbl, error_ids, q, false)
+        if csc > 0u8 {
+            return csc
+        }
+        ki += 1u64
+    }
+    0u8
+}
+
+/// Compares two mod indices according to `cfg.sorting` with deterministic `id` tie-breaking.
+@budget(max_heap_allocs: 0)
+pub fn compare_mods(cat: ModCatalog, a_idx: u32, b_idx: u32, cfg: Config) -> Ordering {
+    let a: u64 = a_idx.to_u64()
+    let b: u64 = b_idx.to_u64()
+    match cfg.sorting {
+        .Ascending => {
+            let c: Ordering = cmp_ascii_ci(cat.mods[a].translated_name, cat.mods[b].translated_name)
+            if c == .Equal { cmp_ascii_ci(cat.mods[a].id, cat.mods[b].id) } else { c }
+        },
+        .Descending => {
+            let c: Ordering = cmp_ascii_ci(cat.mods[b].translated_name, cat.mods[a].translated_name)
+            if c == .Equal { cmp_ascii_ci(cat.mods[a].id, cat.mods[b].id) } else { c }
+        },
+        .HasUpdate => {
+            let ua: bool = mod_or_child_has_update(cat.mods[a], cfg)
+            let ub: bool = mod_or_child_has_update(cat.mods[b], cfg)
+            if ua && !ub {
+                .Less
+            } else if !ua && ub {
+                .Greater
+            } else {
+                let c: Ordering = cmp_ascii_ci(cat.mods[a].translated_name, cat.mods[b].translated_name)
+                if c == .Equal { cmp_ascii_ci(cat.mods[a].id, cat.mods[b].id) } else { c }
+            }
+        },
+    }
+}
+
+/// Stable in-place insertion sort of `(mod_idx, score)` pairs by descending `score`, then `compare_mods`.
+priv fn sort_scored(cat: ModCatalog, cfg: Config, mut items: Vec<(u32, u8)>) {
+    let n: u64 = items.len()
+    let i: u64 = 1u64
+    while i < n {
+        let key: (u32, u8) = items[i]
+        let j: u64 = i
+        while j > 0u64 {
+            let prev: (u32, u8) = items[j - 1u64]
+            let prev_after: bool = if prev.1 != key.1 {
+                prev.1 < key.1
+            } else {
+                compare_mods(cat, prev.0, key.0, cfg) == .Greater
+            }
+            if !prev_after {
+                break
+            }
+            items[j] = prev
+            j -= 1u64
+        }
+        items[j] = key
+        i += 1u64
+    }
+}
+
+@budget(max_heap_allocs: 0)
+priv fn has_visible_child(cat: ModCatalog, parent_idx: u32, cfg: Config, error_ids: [str]) -> bool {
+    let kids: [u32] = cat.children_of[parent_idx.to_u64()].view_of()
+    let i: u64 = 0u64
+    while i < kids.len() {
+        let cu: u64 = kids[i].to_u64()
+        let has_cfg: bool = mod_has_config(cat.mods[cu], cfg, error_ids)
+        let allowed: bool = if cfg.config_mode { has_cfg } else { !mod_is_hidden(cat.mods[cu], cfg) }
+        if allowed && !library_visibility_hides(cfg.show_libraries, mod_is_library(cat.mods[cu]), has_cfg) {
+            return true
+        }
+        i += 1u64
+    }
+    false
+}
+
+/// Builds the flattened, sorted, filtered `Vec<ListRow>` for `ModsScreen`.
+pub fn build_visible_rows(
+    cat: ModCatalog,
+    query: str,
+    cfg: Config,
+    lbl: Labels,
+    expanded_ids: [str],
+    error_ids: [str],
+) -> Vec<ListRow> {
+    let scored_roots: Vec<(u32, u8)> = Vec.new<(u32, u8)>()
+    let has_query: bool = !query.is_empty()
+    let ri: u64 = 0u64
+    while ri < cat.roots.len() {
+        let idx: u32 = cat.roots[ri]
+        let iu: u64 = idx.to_u64()
+        let has_cfg: bool = mod_has_config(cat.mods[iu], cfg, error_ids)
+        let base_ok: bool = if cfg.config_mode { has_cfg } else { !mod_is_hidden(cat.mods[iu], cfg) }
+        if !base_ok || library_visibility_hides(cfg.show_libraries, mod_is_library(cat.mods[iu]), has_cfg) {
+            ri += 1u64
+            continue
+        }
+        let sc: u8 = if has_query {
+            mod_search_score(cat, idx, query, cfg, lbl, error_ids)
+        } else {
+            1u8
+        }
+        if sc > 0u8 {
+            scored_roots.push((idx, sc))
+        }
+        ri += 1u64
+    }
+    sort_scored(cat, cfg, mut scored_roots)
+
+    let rows: Vec<ListRow> = Vec.new<ListRow>()
+    let si: u64 = 0u64
+    while si < scored_roots.len() {
+        let idx: u32 = scored_roots[si].0
+        let iu: u64 = idx.to_u64()
+        let kids: [u32] = cat.children_of[iu].view_of()
+        if kids.len() > 0u64 && has_visible_child(cat, idx, cfg, error_ids) {
+            let scored_kids: Vec<(u32, u8)> = Vec.new<(u32, u8)>()
+            let ki: u64 = 0u64
+            while ki < kids.len() {
+                let cidx: u32 = kids[ki]
+                let cu: u64 = cidx.to_u64()
+                let c_has_cfg: bool = mod_has_config(cat.mods[cu], cfg, error_ids)
+                let c_ok: bool = if cfg.config_mode { c_has_cfg } else { !mod_is_hidden(cat.mods[cu], cfg) }
+                if c_ok && !library_visibility_hides(cfg.show_libraries, mod_is_library(cat.mods[cu]), c_has_cfg) {
+                    let csc: u8 = if has_query {
+                        score_mod_self(cat.mods[cu], cfg, lbl, error_ids, query, false)
+                    } else {
+                        1u8
+                    }
+                    if csc > 0u8 {
+                        scored_kids.push((cidx, csc))
+                    }
+                }
+                ki += 1u64
+            }
+            sort_scored(cat, cfg, mut scored_kids)
+            let is_exp: bool = str_set_contains(expanded_ids, cat.mods[iu].id)
+            let shown_n: u32 = scored_kids.len().to_u32()
+            let total_n: u32 = kids.len().to_u32()
+            rows.push(ListRow {
+                mod_idx: idx
+                kind: .Parent
+                parent_mod_idx: NO_INDEX
+                bottom_child: false
+                shown_children: shown_n
+                total_children: total_n
+                expanded: is_exp
+            })
+            if is_exp {
+                let ci: u64 = 0u64
+                while ci < scored_kids.len() {
+                    rows.push(ListRow {
+                        mod_idx: scored_kids[ci].0
+                        kind: .Child
+                        parent_mod_idx: idx
+                        bottom_child: ci + 1u64 == scored_kids.len()
+                        shown_children: 0u32
+                        total_children: 0u32
+                        expanded: false
+                    })
+                    ci += 1u64
+                }
+            }
+        } else {
+            rows.push(ListRow {
+                mod_idx: idx
+                kind: .Independent
+                parent_mod_idx: NO_INDEX
+                bottom_child: false
+                shown_children: 0u32
+                total_children: 0u32
+                expanded: false
+            })
+        }
+        si += 1u64
+    }
+    rows
+}
+
+/// Computes root mod and library visible/total counts for the `Showing ...` status label.
+@budget(max_heap_allocs: 0)
+pub fn compute_showing_counts(cat: ModCatalog, rows: [ListRow], cfg: Config, error_ids: [str]) -> ShowingCounts {
+    let mods_total: u32 = 0u32
+    let libs_total: u32 = 0u32
+    let ri: u64 = 0u64
+    while ri < cat.roots.len() {
+        let iu: u64 = cat.roots[ri].to_u64()
+        if !mod_is_hidden(cat.mods[iu], cfg) {
+            if mod_is_library(cat.mods[iu]) {
+                let has_cfg: bool = mod_has_config(cat.mods[iu], cfg, error_ids)
+                if !library_visibility_hides(cfg.show_libraries, true, has_cfg) {
+                    libs_total += 1u32
+                }
+            } else {
+                mods_total += 1u32
+            }
+        }
+        ri += 1u64
+    }
+    let mods_vis: u32 = 0u32
+    let libs_vis: u32 = 0u32
+    let i: u64 = 0u64
+    while i < rows.len() {
+        if rows[i].kind != .Child {
+            let iu: u64 = rows[i].mod_idx.to_u64()
+            if mod_is_library(cat.mods[iu]) {
+                libs_vis += 1u32
+            } else {
+                mods_vis += 1u32
+            }
+        }
+        i += 1u64
+    }
+    ShowingCounts {
+        mods_visible: mods_vis
+        mods_total
+        libs_visible: libs_vis
+        libs_total
+    }
+}
+
+priv fn format_ratio(vis: u32, total: u32) -> (str, bool) {
+    if vis == total {
+        (format_number_root(total.to_u64()), total == 1u32)
+    } else {
+        let vs: str = format_number_root(vis.to_u64())
+        let ts: str = format_number_root(total.to_u64())
+        ("$vs/$ts", false)
+    }
+}
+
+/// Formats `Showing N mods` or `Showing N mods and M libraries` (matching upstream `computeModCountText`).
+pub fn format_showing_mods_text(lbl: Labels, c: ShowingCounts, include_libs: bool) -> str {
+    let (ms, m_one): (str, bool) = format_ratio(c.mods_visible, c.mods_total)
+    if include_libs && c.libs_total > 0u32 {
+        let (ls, l_one): (str, bool) = format_ratio(c.libs_visible, c.libs_total)
+        let tpl: str = if m_one && l_one {
+            lbl.showing_both_11.clone()
+        } else if m_one {
+            lbl.showing_both_1n.clone()
+        } else if l_one {
+            lbl.showing_both_n1.clone()
+        } else {
+            lbl.showing_both_nn.clone()
+        }
+        return format_2(tpl, ms, ls)
+    }
+    let tpl: str = if m_one { lbl.showing_mods_1.clone() } else { lbl.showing_mods_n.clone() }
+    format_1(tpl, ms)
+}
+
+/// Formats `Showing M libraries` (matching upstream `computeLibraryCountText`).
+pub fn format_showing_libs_text(lbl: Labels, c: ShowingCounts) -> str {
+    if c.libs_total == 0u32 {
+        return ""
+    }
+    let (ls, l_one): (str, bool) = format_ratio(c.libs_visible, c.libs_total)
+    let tpl: str = if l_one { lbl.showing_libs_1.clone() } else { lbl.showing_libs_n.clone() }
+    format_1(tpl, ls)
+}

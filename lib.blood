@@ -1,0 +1,568 @@
+namespace modmenu
+
+// Unofficial Marrow port of TerraformersMC/ModMenu (MIT, v22.0.0-rc.3) for
+// standalone vanilla Minecraft 26.4.1.
+//
+// Client-only mod entrypoint (`caps: [.Input, .Hud, .Assets, .Save]`, zero
+// `NetRaw`/`Fs`/`Process`, `needs_pc_access: false`). Live state is boxed
+// behind `std.Box<LiveState>` inside `marrow.StateLease` so hook stack frames
+// stay tiny on the 1 MiB Windows JVM render thread.
+//
+// Pending Marrow core primitives (tracked in `PARITY.md` as `GAP-MM-01..09`):
+// - `GAP-MM-01`: rich loaded-mod metadata (`MMET`), quarantine status, runtime versions
+// - `GAP-MM-02`: `HOOK_OPEN_CONFIG` + `Ui.open_mod_config` + screen-stack return
+// - `GAP-MM-03`: `MarrowScreen` outside a world (`TitleScreen`) and over `PauseScreen`
+// - `GAP-MM-04`: `TitleScreen` / `PauseScreen` button injection & version-line suffix
+// - `GAP-MM-05`: native `TBL_KEYBIND` registration in `Options.keyMappings` + query
+// - `GAP-MM-06`: user-confirmed `open_url`, `open_known_folder`, `open_vanilla_screen`, mod drop
+// - `GAP-MM-07`: active-locale `MLOC` v2 / `MLC2` & vanilla `Language` in `Assets.localize`
+// - `GAP-MM-08`: optional host-cached registry update info (no `NetRaw`)
+// - `GAP-MM-09`: vanilla GUI atlas sprites, overlay packs, UI click sound / cursor shape
+
+/// Maximum client ticks to wait for `ChatScreen` to close after `/modmenu` before dropping the open request.
+pub const PENDING_OPEN_TIMEOUT_TICKS: u8 = 20u8
+
+/// Active view hosted inside `MODS_SCREEN_ID` (strictly session-only; never persisted).
+@derive(Copy, Eq)
+pub enum ActiveView {
+    /// No Mod Menu screen is open.
+    None
+    /// Main `ModsScreen`.
+    Mods
+    /// `ModMenuOptionsScreen`.
+    Options
+}
+
+/// Parsed `/modmenu` client subcommand.
+@derive(Copy, Eq)
+pub enum ClientCmd {
+    /// Not a `/modmenu` command; pass through to vanilla/server.
+    Ignore
+    /// Open `ModsScreen` (`/modmenu` or `/modmenu open`).
+    OpenMods
+    /// Open `ModMenuOptionsScreen` (`/modmenu config` or `/modmenu options`).
+    OpenConfig
+    /// Reload `config/modmenu.bcfg`, labels, and the live mod catalog.
+    Reload
+    /// Reset all 29 config options to upstream defaults and save.
+    Reset
+    /// Log current mod count and key config settings.
+    Status
+    /// Log brief command usage.
+    Help
+}
+
+/// Edge-latch bitmap for keyboard navigation inside `on_input`.
+@derive(Copy, Eq)
+pub struct KeyLatch {
+    /// Previous `Escape` state.
+    pub esc: bool
+    /// Previous `Up` state.
+    pub up: bool
+    /// Previous `Down` state.
+    pub down: bool
+    /// Previous `Left` state.
+    pub left: bool
+    /// Previous `Right` state.
+    pub right: bool
+    /// Previous `Enter` state.
+    pub enter: bool
+    /// Previous `Tab` state.
+    pub tab: bool
+}
+
+/// Boxed, session-only runtime state anchored in `marrow.StateLease<std.Box<LiveState>>`.
+pub struct LiveState {
+    /// Active cached configuration (29 options).
+    pub config: Config
+    /// `true` when `config` has unsaved edits.
+    pub config_dirty: bool
+    /// Cached localized UI strings.
+    pub labels: Labels
+    /// Live resolved mod catalog.
+    pub catalog: ModCatalog
+    /// Active view inside `MODS_SCREEN_ID` (never persisted).
+    pub active_view: ActiveView
+    /// `true` when closing `Options` should return to `Mods` instead of closing the screen.
+    pub return_to_mods: bool
+    /// Pending view to open once `ChatScreen` finishes closing (never persisted).
+    pub pending_view: ActiveView
+    /// Remaining ticks before `pending_view` expires.
+    pub pending_ticks: u8
+    /// `ModsScreen` UI state (never persisted).
+    pub mods_ui: ModsScreenState
+    /// Key edge-latch to prevent held keys from double-firing across `on_input` calls.
+    pub keys: KeyLatch
+}
+
+/// Returns an idle `KeyLatch`.
+@budget(max_heap_allocs: 0)
+pub fn key_latch_empty() -> KeyLatch {
+    KeyLatch {
+        esc: false
+        up: false
+        down: false
+        left: false
+        right: false
+        enter: false
+        tab: false
+    }
+}
+
+/// Constructs a fresh `LiveState` with default config, English labels, and empty catalog.
+pub fn live_state_new() -> LiveState {
+    LiveState {
+        config: config_default()
+        config_dirty: false
+        labels: labels_default()
+        catalog: catalog_empty()
+        active_view: .None
+        return_to_mods: false
+        pending_view: .None
+        pending_ticks: 0u8
+        mods_ui: mods_screen_state_new()
+        keys: key_latch_empty()
+    }
+}
+
+priv fn claim_live_state() -> Option<marrow.StateLease<std.Box<LiveState>>> needs { marrow.Core } {
+    marrow.state_claim<std.Box<LiveState>>(|| std.Box.new<LiveState>(live_state_new()))
+}
+
+@budget(max_heap_allocs: 0)
+priv fn cmd_eq_ci(raw: [u8], from: u64, to: u64, lower: str) -> bool {
+    let tb: [u8] = lower
+    if to < from || (to - from) != tb.len() {
+        return false
+    }
+    let i: u64 = 0u64
+    while i < tb.len() {
+        if ascii_lower_byte(raw[from + i]) != tb[i] {
+            return false
+        }
+        i += 1u64
+    }
+    true
+}
+
+/// Parses a client command string (without a leading `/`) into a `ClientCmd`.
+@budget(max_heap_allocs: 0)
+pub fn parse_client_command(text: str) -> ClientCmd {
+    let raw: [u8] = text
+    let n: u64 = raw.len()
+    let lo: u64 = 0u64
+    while lo < n && is_ascii_ws(raw[lo]) {
+        lo += 1u64
+    }
+    let hi: u64 = n
+    while hi > lo && is_ascii_ws(raw[hi - 1u64]) {
+        hi -= 1u64
+    }
+    if lo < hi && raw[lo] == '/' {
+        lo += 1u64
+    }
+    let plen: u64 = 7u64
+    if hi - lo < plen || !cmd_eq_ci(raw, lo, lo + plen, "modmenu") {
+        return .Ignore
+    }
+    let after: u64 = lo + plen
+    if after == hi {
+        return .OpenMods
+    }
+    if raw[after] != ' ' && raw[after] != '\t' {
+        return .Ignore
+    }
+    while after < hi && (raw[after] == ' ' || raw[after] == '\t') {
+        after += 1u64
+    }
+    if after == hi || cmd_eq_ci(raw, after, hi, "open") || cmd_eq_ci(raw, after, hi, "mods") {
+        .OpenMods
+    } else if cmd_eq_ci(raw, after, hi, "config") || cmd_eq_ci(raw, after, hi, "options") {
+        .OpenConfig
+    } else if cmd_eq_ci(raw, after, hi, "reload") {
+        .Reload
+    } else if cmd_eq_ci(raw, after, hi, "reset") {
+        .Reset
+    } else if cmd_eq_ci(raw, after, hi, "status") {
+        .Status
+    } else {
+        .Help
+    }
+}
+
+priv fn screen_is_ours() -> bool needs { marrow.Ui } {
+    marrow.Ui.gui_screen_open() && marrow.Ui.gui_screen_id() == MODS_SCREEN_ID.to_u32()
+}
+
+priv fn refresh_catalog_and_labels(mut st: LiveState) needs { marrow.Core, marrow.Assets } {
+    st.labels = labels_load()
+    st.catalog = build_live_catalog(st.config)
+    mods_screen_invalidate(mut st.mods_ui)
+}
+
+priv fn try_open_view(mut st: LiveState, target: ActiveView) -> bool needs { marrow.Core, marrow.Ui, marrow.Save, marrow.Assets } {
+    if target == .None {
+        return false
+    }
+    if st.active_view != .None && screen_is_ours() {
+        st.active_view = target
+        st.return_to_mods = false
+        st.pending_view = .None
+        st.pending_ticks = 0u8
+        return true
+    }
+    if marrow.Ui.gui_screen_open() {
+        return false
+    }
+    if !marrow.Ui.open_local_screen(MODS_SCREEN_ID) {
+        return false
+    }
+    st.config = config_load()
+    st.config_dirty = false
+    refresh_catalog_and_labels(mut st)
+    mods_screen_reset_transient(mut st.mods_ui)
+    st.active_view = target
+    st.return_to_mods = false
+    st.pending_view = .None
+    st.pending_ticks = 0u8
+    st.keys = key_latch_empty()
+    true
+}
+
+priv fn close_all_and_save(mut st: LiveState, call_close: bool) needs { marrow.Ui, marrow.Save } {
+    if st.config_dirty || st.active_view == .Options {
+        config_save(st.config)
+        st.config_dirty = false
+    }
+    marrow.Ui.set_focus(0u64)
+    mods_screen_reset_transient(mut st.mods_ui)
+    st.active_view = .None
+    st.return_to_mods = false
+    st.pending_view = .None
+    st.pending_ticks = 0u8
+    st.keys = key_latch_empty()
+    if call_close && screen_is_ours() {
+        let _ok: bool = marrow.Ui.close_local_screen()
+    }
+}
+
+priv fn open_mod_config_request(mut st: LiveState, mod_id: str) needs { marrow.Core, marrow.Ui } {
+    if mod_id.is_empty() {
+        return
+    }
+    if mod_id == MOD_ID {
+        marrow.Ui.set_focus(0u64)
+        st.mods_ui.search_focused = false
+        st.mods_ui.want_focus_search = false
+        st.return_to_mods = true
+        st.active_view = .Options
+        return
+    }
+    // Cross-mod config screen dispatch awaits `GAP-MM-02` (`HOOK_OPEN_CONFIG` / `Ui.open_mod_config`).
+    let msg: str = "Cross-mod config screen dispatch awaits Marrow Core GAP-MM-02."
+    mods_screen_record_error(mut st.mods_ui, mod_id, msg)
+    marrow.Core.log(.Warn, "Cannot open config screen for '$mod_id': $msg")
+}
+
+priv fn close_options_view(mut st: LiveState) needs { marrow.Ui, marrow.Save } {
+    config_save(st.config)
+    st.config_dirty = false
+    let cfg_snap: Config = std.mem.replace<Config>(mut st.config, config_default())
+    catalog_refresh_child_updates(mut st.catalog, cfg_snap)
+    st.config = move cfg_snap
+    mods_screen_invalidate(mut st.mods_ui)
+    if st.return_to_mods && screen_is_ours() {
+        st.active_view = .Mods
+        st.return_to_mods = false
+    } else {
+        close_all_and_save(mut st, true)
+    }
+}
+
+priv fn poll_edge(code: u32, mut prev: bool) -> bool needs { marrow.Input } {
+    let down: bool = marrow.Input.key_down(code)
+    let jp: bool = marrow.Input.key_just_pressed(code)
+    let fired: bool = jp || (down && !prev)
+    prev = down
+    fired
+}
+
+/// Initializes Mod Menu, loads or creates `config/modmenu.bcfg`, and builds the initial catalog.
+pub fn on_init() needs { marrow.Core, marrow.Save, marrow.Assets } {
+    let .Some(lease) = claim_live_state() else {
+        return
+    }
+    defer marrow.state_release<std.Box<LiveState>>(move lease)
+    let sl: [LiveState] = std.Box.view_of_mut<LiveState>(mut lease.value)
+    sl[0u64].config = config_load_or_init()
+    sl[0u64].config_dirty = false
+    sl[0u64].active_view = .None
+    sl[0u64].return_to_mods = false
+    sl[0u64].pending_view = .None
+    sl[0u64].pending_ticks = 0u8
+    mods_screen_reset_transient(mut sl[0u64].mods_ui)
+    refresh_catalog_and_labels(mut sl[0u64])
+    let cnt: u32 = displayed_mod_count(sl[0u64].catalog, sl[0u64].config)
+    marrow.Core.log(.Info, "Initialized ($cnt entries visible).")
+}
+
+/// Flushes unsaved config, clears all session-only UI state, and drops the persistent state box.
+pub fn on_shutdown() needs { marrow.Core, marrow.Save, marrow.Ui } {
+    match marrow.state_try_claim<std.Box<LiveState>>() {
+        .Ready { lease } => {
+            let sl: [LiveState] = std.Box.view_of_mut<LiveState>(mut lease.value)
+            if sl[0u64].active_view != .None {
+                close_all_and_save(mut sl[0u64], true)
+            } else if sl[0u64].config_dirty {
+                config_save(sl[0u64].config)
+                sl[0u64].config_dirty = false
+            }
+            sl[0u64].pending_view = .None
+            sl[0u64].pending_ticks = 0u8
+            marrow.state_release<std.Box<LiveState>>(move lease)
+        },
+        .Missing => {},
+        .Busy => {},
+    }
+    marrow.state_drop<std.Box<LiveState>>()
+}
+
+/// Reloads `config/modmenu.bcfg`, localized labels, and the live mod catalog.
+pub fn on_config_reload() needs { marrow.Core, marrow.Save, marrow.Assets } {
+    let .Some(lease) = claim_live_state() else {
+        return
+    }
+    defer marrow.state_release<std.Box<LiveState>>(move lease)
+    let sl: [LiveState] = std.Box.view_of_mut<LiveState>(mut lease.value)
+    sl[0u64].config = config_load()
+    sl[0u64].config_dirty = false
+    refresh_catalog_and_labels(mut sl[0u64])
+}
+
+/// Handles the client-side `/modmenu` command (`open`, `config`, `reload`, `reset`, `status`, `help`).
+pub fn on_client_command() needs { marrow.Core, marrow.Ui, marrow.Save, marrow.Assets } {
+    let ev: marrow.CommandEvent = marrow.current_command_event()
+    let cmd: ClientCmd = parse_client_command(ev.text)
+    if cmd == .Ignore {
+        return
+    }
+    marrow.Core.cancel_event()
+
+    let .Some(lease) = claim_live_state() else {
+        return
+    }
+    defer marrow.state_release<std.Box<LiveState>>(move lease)
+    let sl: [LiveState] = std.Box.view_of_mut<LiveState>(mut lease.value)
+
+    match cmd {
+        .Ignore => {},
+        .OpenMods => {
+            if !try_open_view(mut sl[0u64], .Mods) {
+                sl[0u64].pending_view = .Mods
+                sl[0u64].pending_ticks = PENDING_OPEN_TIMEOUT_TICKS
+            }
+        },
+        .OpenConfig => {
+            if !try_open_view(mut sl[0u64], .Options) {
+                sl[0u64].pending_view = .Options
+                sl[0u64].pending_ticks = PENDING_OPEN_TIMEOUT_TICKS
+            }
+        },
+        .Reload => {
+            sl[0u64].config = config_load()
+            sl[0u64].config_dirty = false
+            refresh_catalog_and_labels(mut sl[0u64])
+            marrow.Core.log(.Info, "Reloaded: ${config_summary(sl[0u64].config)}")
+        },
+        .Reset => {
+            sl[0u64].config = config_default()
+            config_save(sl[0u64].config)
+            sl[0u64].config_dirty = false
+            refresh_catalog_and_labels(mut sl[0u64])
+            marrow.Core.log(.Info, "Reset config to defaults.")
+        },
+        .Status => {
+            let cnt: u32 = displayed_mod_count(sl[0u64].catalog, sl[0u64].config)
+            marrow.Core.log(.Info, "Count=$cnt ${config_summary(sl[0u64].config)}")
+        },
+        .Help => {
+            marrow.Core.log(.Info, "Usage: /modmenu [open|config|reload|reset|status|help]")
+        },
+    }
+}
+
+/// Drains deferred `/modmenu` opens, detects external screen closes, and ticks the status toast.
+pub fn on_client_tick() needs { marrow.Core, marrow.Ui, marrow.Save, marrow.Assets } {
+    let .Ready { lease } = marrow.state_try_claim<std.Box<LiveState>>() else {
+        return
+    }
+    defer marrow.state_release<std.Box<LiveState>>(move lease)
+    let sl: [LiveState] = std.Box.view_of_mut<LiveState>(mut lease.value)
+
+    if sl[0u64].mods_ui.toast_ticks > 0u32 {
+        sl[0u64].mods_ui.toast_ticks -= 1u32
+        if sl[0u64].mods_ui.toast_ticks == 0u32 {
+            sl[0u64].mods_ui.toast_text = ""
+        }
+    }
+
+    if sl[0u64].active_view != .None {
+        if !screen_is_ours() {
+            close_all_and_save(mut sl[0u64], false)
+        }
+    } else if sl[0u64].pending_ticks > 0u8 && sl[0u64].pending_view != .None {
+        let target: ActiveView = sl[0u64].pending_view
+        if !try_open_view(mut sl[0u64], target) {
+            sl[0u64].pending_ticks -= 1u8
+            if sl[0u64].pending_ticks == 0u8 {
+                sl[0u64].pending_view = .None
+            }
+        }
+    }
+}
+
+/// Handles two-step `Escape`, modal/options back-navigation, and `ModsScreen` keyboard navigation.
+pub fn on_input() needs { marrow.Core, marrow.Input, marrow.Ui, marrow.Save } {
+    let .Ready { lease } = marrow.state_try_claim<std.Box<LiveState>>() else {
+        return
+    }
+    defer marrow.state_release<std.Box<LiveState>>(move lease)
+    let sl: [LiveState] = std.Box.view_of_mut<LiveState>(mut lease.value)
+
+    if sl[0u64].active_view == .None || !screen_is_ours() {
+        sl[0u64].keys = key_latch_empty()
+        return
+    }
+
+    let kl: KeyLatch = sl[0u64].keys
+    let esc: bool = poll_edge(marrow.KEY_ESCAPE, mut kl.esc)
+    let up: bool = poll_edge(marrow.KEY_UP, mut kl.up)
+    let down: bool = poll_edge(marrow.KEY_DOWN, mut kl.down)
+    let left: bool = poll_edge(marrow.KEY_LEFT, mut kl.left)
+    let right: bool = poll_edge(marrow.KEY_RIGHT, mut kl.right)
+    let enter: bool = poll_edge(marrow.KEY_ENTER, mut kl.enter)
+    let tab: bool = poll_edge(marrow.KEY_TAB, mut kl.tab)
+    sl[0u64].keys = kl
+
+    if esc {
+        if sl[0u64].active_view == .Options {
+            close_options_view(mut sl[0u64])
+            marrow.Core.cancel_event()
+            return
+        }
+        if !sl[0u64].mods_ui.modal_url.is_empty() {
+            sl[0u64].mods_ui.modal_url = ""
+            sl[0u64].mods_ui.modal_label = ""
+            marrow.Core.cancel_event()
+            return
+        }
+        // Two-step Escape: first Escape blurs the focused search box; second closes ModsScreen.
+        if sl[0u64].mods_ui.search_focused {
+            marrow.Ui.set_focus(0u64)
+            sl[0u64].mods_ui.search_focused = false
+            sl[0u64].mods_ui.want_focus_search = false
+            marrow.Core.cancel_event()
+            return
+        }
+        close_all_and_save(mut sl[0u64], true)
+        marrow.Core.cancel_event()
+        return
+    }
+
+    if sl[0u64].active_view != .Mods {
+        return
+    }
+
+    let nav_key: u32 = if up { marrow.KEY_UP }
+        else if down { marrow.KEY_DOWN }
+        else if left { marrow.KEY_LEFT }
+        else if right { marrow.KEY_RIGHT }
+        else if enter { marrow.KEY_ENTER }
+        else if tab { marrow.KEY_TAB }
+        else { 0u32 }
+    if nav_key == 0u32 {
+        return
+    }
+    let was_focused: bool = sl[0u64].mods_ui.search_focused
+    let ui_tmp: ModsScreenState = std.mem.replace<ModsScreenState>(mut sl[0u64].mods_ui, mods_screen_state_new())
+    let kr: ModsKeyResult = mods_screen_handle_key(
+        mut ui_tmp,
+        sl[0u64].catalog,
+        sl[0u64].config,
+        sl[0u64].labels,
+        nav_key,
+    )
+    sl[0u64].mods_ui = move ui_tmp
+    if nav_key == marrow.KEY_TAB && was_focused && !sl[0u64].mods_ui.search_focused {
+        marrow.Ui.set_focus(0u64)
+    }
+    if !kr.open_config_mod_id.is_empty() {
+        open_mod_config_request(mut sl[0u64], kr.open_config_mod_id)
+    }
+    if kr.consumed {
+        marrow.Core.cancel_event()
+    }
+}
+
+/// Renders `ModsScreen` or `ModMenuOptionsScreen` exclusively while `MODS_SCREEN_ID` is open and owned by this mod.
+pub fn on_hud_2d() needs { marrow.Core, marrow.Input, marrow.Ui, marrow.Save, marrow.Assets } {
+    let .Ready { lease } = marrow.state_try_claim<std.Box<LiveState>>() else {
+        return
+    }
+    defer marrow.state_release<std.Box<LiveState>>(move lease)
+    let sl: [LiveState] = std.Box.view_of_mut<LiveState>(mut lease.value)
+
+    if sl[0u64].active_view == .None {
+        return
+    }
+    if !screen_is_ours() {
+        close_all_and_save(mut sl[0u64], false)
+        return
+    }
+
+    let shift_down: bool = (marrow.Input.mods_mask() & marrow.MOD_SHIFT) != 0u8
+        || marrow.Input.key_down(marrow.KEY_LEFT_SHIFT)
+        || marrow.Input.key_down(marrow.KEY_RIGHT_SHIFT)
+
+    if sl[0u64].active_view == .Mods {
+        let now_ns: u64 = marrow.Core.monotonic_ns()
+        let ui_tmp: ModsScreenState = std.mem.replace<ModsScreenState>(mut sl[0u64].mods_ui, mods_screen_state_new())
+        let cfg_tmp: Config = std.mem.replace<Config>(mut sl[0u64].config, config_default())
+        let res: ModsScreenResult = render_mods_screen(
+            mut ui_tmp,
+            sl[0u64].catalog,
+            mut cfg_tmp,
+            sl[0u64].labels,
+            shift_down,
+            now_ns,
+        )
+        if res.config_changed {
+            config_save(cfg_tmp)
+            sl[0u64].config_dirty = false
+            catalog_refresh_child_updates(mut sl[0u64].catalog, cfg_tmp)
+        }
+        sl[0u64].mods_ui = move ui_tmp
+        sl[0u64].config = move cfg_tmp
+        if !res.open_config_mod_id.is_empty() {
+            open_mod_config_request(mut sl[0u64], res.open_config_mod_id)
+        } else if res.close_requested {
+            close_all_and_save(mut sl[0u64], true)
+        }
+    } else if sl[0u64].active_view == .Options {
+        let cfg_tmp: Config = std.mem.replace<Config>(mut sl[0u64].config, config_default())
+        let res: OptionsScreenResult = render_options_screen(mut cfg_tmp, sl[0u64].labels, shift_down)
+        if res.changed {
+            config_save(cfg_tmp)
+            sl[0u64].config_dirty = false
+            if res.relocalize {
+                localize_catalog(mut sl[0u64].catalog, cfg_tmp)
+            }
+            catalog_refresh_child_updates(mut sl[0u64].catalog, cfg_tmp)
+            mods_screen_invalidate(mut sl[0u64].mods_ui)
+        }
+        sl[0u64].config = move cfg_tmp
+        if res.close_requested {
+            close_options_view(mut sl[0u64])
+        }
+    }
+}

@@ -1,0 +1,568 @@
+namespace modmenu
+
+// Pure unit, property, edge-case, corrupt-input, and zero-alloc budget tests
+// for config, model, parent/child tree, search, sorting, button layout plans,
+// QuickText, URL validation, PNG IHDR probing, `TBL_KEYBIND`, and `MMET` v1.
+
+@budget(max_heap_allocs: 0)
+priv fn zero_alloc_hot_probe(
+    cat: ModCatalog,
+    cfg: Config,
+    lbl: Labels,
+    errs: [str],
+    q: str,
+    url: str,
+    cmd: str,
+    ihdr: [u8],
+) -> u64 {
+    let sc: u8 = mod_search_score(cat, 0u32, q, cfg, lbl, errs)
+    let cnt: u32 = displayed_mod_count(cat, cfg)
+    let upd: bool = are_mod_updates_available(cat, cfg, errs)
+    let ok_url: bool = is_safe_external_url(url)
+    let pc: ClientCmd = parse_client_command(cmd)
+    let tp: TitleButtonPlan = plan_title_button(cfg, 640i32, 360i32, 220i32, 186i32, 200i32, 210i32, 3i32, upd)
+    let pp: PauseButtonPlan = plan_pause_button(cfg, upd)
+    let jbg: u32 = java_icon_bg_rgba("OpenJDK", "25.0.1", true)
+    let png_ok: bool = match parse_png_ihdr(ihdr) {
+        .Some(p) => is_valid_square_icon(p),
+        .None => false,
+    }
+    let kh: u64 = keybind_open_menu_hash()
+    let acc: u64 = sc.to_u64() + cnt.to_u64() + tp.width.to_u64() + pp.width.to_u64() + jbg.to_u64() + (kh & 0xFFu64)
+    if ok_url && png_ok && pc == .OpenConfig { acc + 1u64 } else { acc }
+}
+
+priv fn make_png_hdr(w: u32, h: u32) -> [u8; 24] {
+    [
+        0x89u8, 'P', 'N', 'G', 0x0Du8, 0x0Au8, 0x1Au8, 0x0Au8,
+        0x00u8, 0x00u8, 0x00u8, 0x0Du8,
+        'I', 'H', 'D', 'R',
+        ((w >> 24u32) & 0xFFu32).to_u8(),
+        ((w >> 16u32) & 0xFFu32).to_u8(),
+        ((w >> 8u32) & 0xFFu32).to_u8(),
+        (w & 0xFFu32).to_u8(),
+        ((h >> 24u32) & 0xFFu32).to_u8(),
+        ((h >> 16u32) & 0xFFu32).to_u8(),
+        ((h >> 8u32) & 0xFFu32).to_u8(),
+        (h & 0xFFu32).to_u8(),
+    ]
+}
+
+test "config_defaults_enums_aliases_and_cycles" {
+    let d: Config = config_default()
+    assert d.sorting == .Ascending
+    assert d.count_libraries
+    assert !d.compact_list
+    assert d.count_children
+    assert d.mods_button_style == .Icon
+    assert d.game_menu_button_style == .Icon
+    assert d.count_hidden_mods
+    assert d.mod_count_location == .TitleScreen
+    assert !d.hide_mod_links
+    assert d.show_libraries == .WithConfig
+    assert !d.hide_mod_license
+    assert !d.hide_badges
+    assert !d.hide_mod_credits
+    assert d.easter_eggs
+    assert !d.random_java_colors
+    assert d.translate_names
+    assert d.translate_descriptions
+    assert d.update_checker
+    assert d.button_update_badge
+    assert d.update_channel == .Release
+    assert d.quick_configure
+    assert d.modify_title_screen
+    assert d.modify_game_menu
+    assert !d.hide_config_buttons
+    assert !d.config_mode
+    assert !d.disable_drag_and_drop
+    assert d.hidden_mods.is_empty()
+    assert d.hidden_configs.is_empty()
+    assert d.disable_update_checker.is_empty()
+    assert config_eq(d, config_clone(d))
+
+    // Legacy @SerializedName aliases for GameMenuButtonStyle.
+    assert parse_game_menu_button_style("insert", .Icon) == .Insert
+    assert parse_game_menu_button_style("below_bugs", .Icon) == .Insert
+    assert parse_game_menu_button_style("  BELOW_BUGS ", .Icon) == .Insert
+    assert parse_game_menu_button_style("icon", .Insert) == .Icon
+    assert parse_game_menu_button_style("replace", .Insert) == .Icon
+    assert parse_game_menu_button_style("replace_bugs", .Insert) == .Icon
+    assert parse_game_menu_button_style("bogus", .Insert) == .Insert
+
+    // Enum round-trips and forward/reverse cycling.
+    assert sorting_cycle(.Ascending, false) == .Descending
+    assert sorting_cycle(.Descending, false) == .HasUpdate
+    assert sorting_cycle(.HasUpdate, false) == .Ascending
+    assert sorting_cycle(.Ascending, true) == .HasUpdate
+    assert parse_sorting(sorting_to_str(.HasUpdate), .Ascending) == .HasUpdate
+
+    assert library_visibility_cycle(.False, false) == .WithConfig
+    assert library_visibility_cycle(.WithConfig, false) == .True
+    assert library_visibility_cycle(.True, false) == .False
+    assert library_visibility_cycle(.False, true) == .True
+    assert parse_library_visibility("with_config", .False) == .WithConfig
+    assert library_visibility_hides(.False, true, true)
+    assert !library_visibility_hides(.WithConfig, true, true)
+    assert library_visibility_hides(.WithConfig, true, false)
+    assert !library_visibility_hides(.True, true, false)
+    assert !library_visibility_hides(.False, false, false)
+
+    assert mod_count_location_cycle(.TitleScreen, false) == .ModsButton
+    assert mod_count_location_cycle(.TitleScreen, true) == .None
+    assert mod_count_on_title_screen(.TitleScreen)
+    assert !mod_count_on_mods_button(.TitleScreen)
+    assert mod_count_on_title_screen(.TitleScreenAndModsButton)
+    assert mod_count_on_mods_button(.TitleScreenAndModsButton)
+    assert !mod_count_on_title_screen(.None)
+    assert !mod_count_on_mods_button(.None)
+
+    assert title_button_style_cycle(.Classic, false) == .ReplaceRealms
+    assert title_button_style_cycle(.Icon, false) == .Classic
+    assert title_button_style_cycle(.Classic, true) == .Icon
+    assert !title_style_short_text(.Classic)
+    assert !title_style_short_text(.ReplaceRealms)
+    assert title_style_short_text(.Shrink)
+    assert title_style_short_text(.Icon)
+    assert !game_menu_style_short_text(.Insert)
+    assert game_menu_style_short_text(.Icon)
+
+    assert update_channel_cycle(.Alpha, false) == .Beta
+    assert update_channel_cycle(.Release, false) == .Alpha
+    assert update_channel_cycle(.Alpha, true) == .Release
+    assert update_channel_rank(.Alpha) < update_channel_rank(.Beta)
+    assert update_channel_rank(.Beta) < update_channel_rank(.Release)
+
+    // Reset UI options keeps file-only options intact.
+    let c: Config = config_default()
+    c.compact_list = true
+    c.sorting = .Descending
+    c.config_mode = true
+    c.hidden_mods.push("secretmod")
+    config_reset_ui_options(mut c)
+    assert !c.compact_list && c.sorting == .Ascending
+    assert c.config_mode && str_set_contains(c.hidden_mods.view_of(), "secretmod")
+}
+
+test "string_set_codec_csv_json_and_fail_closed" {
+    let s1: Vec<str> = parse_string_set("zeta, alpha, zeta, beta-ui")
+    assert s1.len() == 3u64
+    assert s1[0u64] == "alpha" && s1[1u64] == "beta-ui" && s1[2u64] == "zeta"
+    assert format_string_set(s1.view_of()) == "alpha,beta-ui,zeta"
+
+    let s2: Vec<str> = parse_string_set(" [ \"mousetweaks\" , \"appleskin\", \"appleskin\" ] ")
+    assert s2.len() == 2u64
+    assert s2[0u64] == "appleskin" && s2[1u64] == "mousetweaks"
+    assert parse_string_set("[]").is_empty()
+    assert parse_string_set("   ").is_empty()
+
+    // Malformed JSON arrays fail closed to empty.
+    assert parse_string_set("[\"a\",").is_empty()
+    assert parse_string_set("[\"a\",]").is_empty()
+    assert parse_string_set("[a]").is_empty()
+    assert parse_string_set("[\"bad space\"]").is_empty()
+    assert parse_string_set("[\"a\\nb\"]").is_empty()
+    // CSV skips unsafe tokens containing spaces/control chars.
+    let s3: Vec<str> = parse_string_set("ok_mod, bad mod, also$$bad, good-2")
+    assert format_string_set(s3.view_of()) == "good-2,ok_mod"
+}
+
+test "versions_numbers_urls_png_ihdr_and_colors" {
+    assert format_number_root(0u64) == "0"
+    assert format_number_root(999u64) == "999"
+    assert format_number_root(1000u64) == "1,000"
+    assert format_number_root(1234567u64) == "1,234,567"
+
+    assert strip_version_prefix("  v1.2.3 ") == "1.2.3"
+    assert strip_version_prefix("ver2.0") == "2.0"
+    assert strip_version_prefix("version3.1") == "3.1"
+    assert prefixed_version("v1.2.3") == "v1.2.3"
+    assert prefixed_version("0.0.1") == "v0.0.1"
+    assert prefixed_version("") == ""
+    assert remove_build_metadata("1.2.3+26.4.1") == "1.2.3"
+    assert remove_build_metadata("1.2.3") == "1.2.3"
+
+    assert decode_mc_code(260401u32) == "26.4.1"
+    assert decode_mc_code(270100u32) == "27.1"
+
+    // Strict URL allowlist.
+    assert is_safe_external_url("https://github.com/MarrowMC/modmenu")
+    assert is_safe_external_url("http://example.org/wiki?a=1#top")
+    assert is_safe_external_url("mailto:dev@example.org")
+    assert !is_safe_external_url("")
+    assert !is_safe_external_url("file:///etc/passwd")
+    assert !is_safe_external_url("javascript:alert(1)")
+    assert !is_safe_external_url("data:text/html,hi")
+    assert !is_safe_external_url("jar:file:///a.jar!/b")
+    assert !is_safe_external_url("https://user:pass@example.org")
+    assert !is_safe_external_url("https://example.org/has space")
+    assert !is_safe_external_url("https://example.org\\evil")
+    assert !is_safe_external_url("https://localhost")
+    assert !is_safe_external_url("mailto:not-an-email")
+    assert !is_safe_external_url("mailto:@example.org")
+
+    // PNG IHDR validation.
+    let sq: [u8; 24] = make_png_hdr(16u32, 16u32)
+    let .Some(p1) = parse_png_ihdr(sq) else { assert false; return }
+    assert p1.width == 16u32 && p1.height == 16u32 && is_valid_square_icon(p1)
+    let rect: [u8; 24] = make_png_hdr(32u32, 16u32)
+    let .Some(p2) = parse_png_ihdr(rect) else { assert false; return }
+    assert !is_valid_square_icon(p2)
+    let huge: [u8; 24] = make_png_hdr(4096u32, 4096u32)
+    let .Some(p3) = parse_png_ihdr(huge) else { assert false; return }
+    assert !is_valid_square_icon(p3)
+    assert parse_png_ihdr(make_png_hdr(0u32, 16u32)) is .None
+    assert parse_png_ihdr(sq[0u64..12u64]) is .None
+
+    // Java icon colors (0xRRGGBBAA).
+    assert java_icon_bg_rgba("OpenJDK", "25", false) == JAVA_DEFAULT_BG_RGBA
+    let c1: u32 = java_icon_bg_rgba("OpenJDK", "25", true)
+    let c2: u32 = java_icon_bg_rgba("OpenJDK", "25", true)
+    assert c1 == c2 && (c1 & 0xFFu32) == 0xFFu32
+    let (bg, hi, lo): (u32, u32, u32) = fallback_icon_palette("appleskin")
+    assert (bg & 0xFFu32) == 0xFFu32 && (hi & 0xFFu32) == 0xFFu32 && (lo & 0xFFu32) == 0xFFu32
+
+    // Badge colors converted from ARGB to RGBA (alpha in low byte).
+    let (lo_c, lf_c): (u32, u32) = badge_colors(.Library)
+    assert lo_c == 0x107454FFu32 && lf_c == 0x093929FFu32
+    assert parse_declared_badge_key("library") == BADGE_LIBRARY
+    assert parse_declared_badge_key("deprecated") == BADGE_DEPRECATED
+    assert parse_declared_badge_key("unknown") == 0u32
+}
+
+test "quicktext_and_i18n_formatters" {
+    let rich: str = quicktext_to_rich("<bold>Hello</bold> <gold>world</gold><br>keep <id> and \\<tag>")
+    assert rich.contains("\u{00A7}lHello\u{00A7}r")
+    assert rich.contains("\u{00A7}6world\u{00A7}r")
+    assert rich.contains("\nkeep <id> and <tag>")
+    let plain: str = strip_formatting("<green>Fast</green> \u{00A7}bmod<br>menu <id>")
+    assert plain == "Fast mod menu <id>"
+
+    assert format_1("(%s Loaded)", "42") == "(42 Loaded)"
+    assert format_2("Showing %2$$s of %1$$s (100%%)", "10", "3") == "Showing 3 of 10 (100%)"
+    assert builtin_link_fallback("modmenu.discord") == "Discord"
+    assert builtin_link_fallback("modmenu.twitter") == "X (Twitter)"
+    assert builtin_link_fallback("custom.key") == ""
+}
+
+test "parent_tree_cycles_dummy_parents_and_updates" {
+    let cfg: Config = config_default()
+    cfg.show_libraries = .True
+    let recs: Vec<ModRecord> = Vec.new<ModRecord>()
+
+    // Multi-hop: grand -> mid -> root.
+    let root: ModRecord = mod_record_new("root", "Root Mod", "1.0.0")
+    let mid: ModRecord = mod_record_new("mid", "Mid Module", "1.0.0")
+    mid.parent_id = "root"
+    let grand: ModRecord = mod_record_new("grand", "Grand Module", "1.0.0")
+    grand.parent_id = "mid"
+    grand.update_info = .Some(UpdateInfo {
+        available: true
+        version: "1.1.0"
+        source_name: "Marrow Registry"
+        message: ""
+        download_url: "https://marrowmc.com/mods/grand"
+        channel: .Release
+    })
+    recs.push(move root)
+    recs.push(move mid)
+    recs.push(move grand)
+
+    // Dummy parent with inherit icon.
+    let sub: ModRecord = mod_record_new("suite-core", "Suite Core", "2.0.0")
+    sub.parent_id = "suite"
+    sub.icon_path = "assets/suite-core/icon.png"
+    sub.icon_key = 12345u64
+    sub.dummy_parent = .Some(DummyParent {
+        id: "suite"
+        name: "Example Suite"
+        description: "Grouped modules"
+        icon_path: "inherit"
+        badges_mask: BADGE_LIBRARY
+    })
+    recs.push(move sub)
+
+    // Self-parent and 2-cycle must be broken cleanly.
+    let selfp: ModRecord = mod_record_new("selfp", "Self", "1.0")
+    selfp.parent_id = "selfp"
+    let cyc_a: ModRecord = mod_record_new("cyc-a", "Cycle A", "1.0")
+    cyc_a.parent_id = "cyc-b"
+    let cyc_b: ModRecord = mod_record_new("cyc-b", "Cycle B", "1.0")
+    cyc_b.parent_id = "cyc-a"
+    recs.push(move selfp)
+    recs.push(move cyc_a)
+    recs.push(move cyc_b)
+
+    // Builtin cannot keep MODPACK badge; duplicate ID is ignored.
+    let mc: ModRecord = mod_record_new("minecraft", "Minecraft", "26.4.1")
+    mc.origin = .Builtin
+    mc.badges_mask = BADGE_MODPACK
+    recs.push(move mc)
+    recs.push(mod_record_new("root", "Duplicate Root", "9.9.9"))
+
+    let cat: ModCatalog = catalog_from_records(move recs, cfg)
+    assert cat.cycles_broken == 2u32
+    let ri: u32 = find_mod_index(cat.mods.view_of(), "root")
+    let gi: u32 = find_mod_index(cat.mods.view_of(), "grand")
+    assert ri != NO_INDEX && gi != NO_INDEX
+    assert cat.mods[ri.to_u64()].name == "Root Mod"
+    assert cat.parent_of[gi.to_u64()] == ri
+    assert cat.mods[ri.to_u64()].child_has_update
+
+    let si: u32 = find_mod_index(cat.mods.view_of(), "suite")
+    assert si != NO_INDEX
+    assert !cat.mods[si.to_u64()].is_real
+    assert cat.mods[si.to_u64()].name == "Example Suite"
+    assert cat.mods[si.to_u64()].icon_key == 12345u64
+    assert mod_is_library(cat.mods[si.to_u64()])
+
+    let mci: u32 = find_mod_index(cat.mods.view_of(), "minecraft")
+    assert (cat.mods[mci.to_u64()].badges_mask & BADGE_MODPACK) == 0u32
+    assert (cat.mods[mci.to_u64()].badges_mask & BADGE_MINECRAFT) != 0u32
+
+    let no_err: [str; 0] = []
+    assert are_mod_updates_available(cat, cfg, no_err)
+
+    // Count flags.
+    let all_cnt: u32 = displayed_mod_count(cat, cfg)
+    assert all_cnt == 9u32
+    cfg.count_children = false
+    assert displayed_mod_count(cat, cfg) == 6u32
+    cfg.count_libraries = false
+    assert displayed_mod_count(cat, cfg) == 5u32
+    cfg.hidden_mods.push("selfp")
+    cfg.count_hidden_mods = false
+    assert displayed_mod_count(cat, cfg) == 4u32
+}
+
+test "search_sort_at_tokens_and_visible_rows" {
+    let cfg: Config = config_default()
+    cfg.show_libraries = .True
+    let lbl: Labels = labels_default()
+    let recs: Vec<ModRecord> = Vec.new<ModRecord>()
+
+    let a: ModRecord = mod_record_new("alpha", "Alpha", "1.0")
+    a.description = "Mentions zeta inside description"
+    a.side = .Client
+    a.authors.push("Alice")
+    a.has_config_screen = true
+
+    let z: ModRecord = mod_record_new("zeta", "Zeta", "1.0")
+    z.side = .Server
+    z.update_info = .Some(UpdateInfo {
+        available: true
+        version: "2.0-beta.1"
+        source_name: "Marrow Registry"
+        message: ""
+        download_url: ""
+        channel: .Beta
+    })
+
+    let lib: ModRecord = mod_record_new("corelib", "Core Lib", "0.5")
+    lib.kind = .Library
+    lib.parent_id = "alpha"
+
+    let kid: ModRecord = mod_record_new("alpha-extra", "Alpha Extra", "1.0")
+    kid.parent_id = "alpha"
+
+    recs.push(move a)
+    recs.push(move z)
+    recs.push(move lib)
+    recs.push(move kid)
+    let cat: ModCatalog = catalog_from_records(move recs, cfg)
+    let no_exp: [str; 0] = []
+    let no_err: [str; 0] = []
+
+    // Relevance: `zeta` (len >= 3) scores 2 on Zeta (name), 1 on Alpha (description).
+    let r_zeta: Vec<ListRow> = build_visible_rows(cat, "zeta", cfg, lbl, no_exp, no_err)
+    assert r_zeta.len() == 2u64
+    assert cat.mods[r_zeta[0u64].mod_idx.to_u64()].id == "zeta"
+    assert cat.mods[r_zeta[1u64].mod_idx.to_u64()].id == "alpha"
+
+    // `@` filter tokens.
+    let r_cli: Vec<ListRow> = build_visible_rows(cat, "@client", cfg, lbl, no_exp, no_err)
+    assert r_cli.len() == 1u64 && cat.mods[r_cli[0u64].mod_idx.to_u64()].id == "alpha"
+    let r_srv: Vec<ListRow> = build_visible_rows(cat, "@server", cfg, lbl, no_exp, no_err)
+    assert r_srv.len() == 1u64 && cat.mods[r_srv[0u64].mod_idx.to_u64()].id == "zeta"
+    let r_cfg: Vec<ListRow> = build_visible_rows(cat, "@config alice", cfg, lbl, no_exp, no_err)
+    assert r_cfg.len() == 1u64 && cat.mods[r_cfg[0u64].mod_idx.to_u64()].id == "alpha"
+
+    // Beta update ignored on Release channel, promoted on Beta channel with HasUpdate sort.
+    cfg.sorting = .HasUpdate
+    let r_rel: Vec<ListRow> = build_visible_rows(cat, "", cfg, lbl, no_exp, no_err)
+    assert cat.mods[r_rel[0u64].mod_idx.to_u64()].id == "alpha"
+    cfg.update_channel = .Beta
+    let r_beta: Vec<ListRow> = build_visible_rows(cat, "", cfg, lbl, no_exp, no_err)
+    assert cat.mods[r_beta[0u64].mod_idx.to_u64()].id == "zeta"
+
+    // Descending sort.
+    cfg.sorting = .Descending
+    let r_desc: Vec<ListRow> = build_visible_rows(cat, "", cfg, lbl, no_exp, no_err)
+    assert cat.mods[r_desc[0u64].mod_idx.to_u64()].id == "zeta"
+
+    // Expanded parent with hidden library child sets `bottom_child` accurately on `alpha-extra`.
+    cfg.sorting = .Ascending
+    cfg.show_libraries = .False
+    let exp: [str; 1] = ["alpha"]
+    let r_exp: Vec<ListRow> = build_visible_rows(cat, "", cfg, lbl, exp, no_err)
+    assert r_exp.len() == 3u64
+    assert r_exp[0u64].kind == .Parent && r_exp[0u64].shown_children == 1u32 && r_exp[0u64].total_children == 2u32
+    assert r_exp[1u64].kind == .Child && r_exp[1u64].bottom_child
+    assert cat.mods[r_exp[1u64].mod_idx.to_u64()].id == "alpha-extra"
+
+    // Zero-alloc hot-path probe.
+    let hdr: [u8; 24] = make_png_hdr(32u32, 32u32)
+    let v: u64 = zero_alloc_hot_probe(cat, cfg, lbl, no_err, "@client", "https://marrowmc.com", "modmenu config", hdr)
+    assert v > 0u64
+}
+
+test "button_layout_plans_and_easter_egg_counts" {
+    let cfg: Config = config_default()
+    let lbl: Labels = labels_default()
+
+    // 26.4.1 TitleScreen.getHorizontalPosition(4, 4, 20) on width=640:
+    // total = 4*20 + 3*4 = 92; 320 - 46 + 3*24 = 346.
+    assert title_icon_horizontal_pos(640i32, 1i32, 4i32, 20i32) == 274i32
+    assert title_icon_horizontal_pos(640i32, 4i32, 4i32, 20i32) == 346i32
+
+    let p_icon: TitleButtonPlan = plan_title_button(cfg, 640i32, 360i32, 220i32, 186i32, 200i32, 210i32, 3i32, true)
+    assert p_icon.enabled && p_icon.x == 346i32 && p_icon.width == 20i32 && p_icon.icon_row_count == 4i32 && p_icon.show_update_badge
+
+    cfg.mods_button_style = .Classic
+    let p_cls: TitleButtonPlan = plan_title_button(cfg, 640i32, 360i32, 220i32, 186i32, 200i32, 210i32, 3i32, false)
+    assert p_cls.x == 220i32 && p_cls.y == 198i32 && p_cls.width == 200i32 && p_cls.classic_half_shift == 12i32 && p_cls.realms_notif_height == 309i32
+
+    cfg.mods_button_style = .ReplaceRealms
+    let p_rep: TitleButtonPlan = plan_title_button(cfg, 640i32, 360i32, 220i32, 186i32, 200i32, 210i32, 3i32, false)
+    assert p_rep.realms_width == 0i32 && p_rep.realms_notif_height == -99999i32
+
+    cfg.mods_button_style = .Shrink
+    let p_shr: TitleButtonPlan = plan_title_button(cfg, 640i32, 360i32, 220i32, 186i32, 200i32, 210i32, 3i32, false)
+    assert p_shr.x == 322i32 && p_shr.width == 98i32 && p_shr.realms_width == 98i32 && p_shr.realms_notif_height == -99999i32
+
+    cfg.game_menu_button_style = .Insert
+    assert plan_pause_button(cfg, false).width == 204i32
+    cfg.game_menu_button_style = .Icon
+    assert plan_pause_button(cfg, true).width == 20i32
+    cfg.modify_game_menu = false
+    assert !plan_pause_button(cfg, true).enabled
+
+    // Mod count strings + easter eggs.
+    cfg.mod_count_location = .TitleScreenAndModsButton
+    cfg.mods_button_style = .Classic
+    assert create_mods_button_text(lbl, cfg, 5u32, true) == "Mods (5 Loaded)"
+    assert create_mods_button_text(lbl, cfg, 69u32, true) == "Mods (69 Loaded...nice)"
+    assert create_mods_button_text(lbl, cfg, 420u32, true) == "Mods (420 Loaded...blaze it)"
+    assert create_title_count_suffix(lbl, cfg, 1u32) == " (1 Mod)"
+    assert create_title_count_suffix(lbl, cfg, 69u32) == " (69 Mods...nice)"
+    cfg.easter_eggs = false
+    assert create_mods_button_text(lbl, cfg, 69u32, true) == "Mods (69 Loaded)"
+    assert create_title_count_suffix(lbl, cfg, 69u32) == " (69 Mods)"
+    cfg.mods_button_style = .Icon
+    assert create_mods_button_text(lbl, cfg, 1234u32, true) == "Mods (1,234)"
+}
+
+test "mmet_v1_roundtrip_and_corrupt_rejection" {
+    let m: ModRecord = mod_record_new("tomsstorage", "Tom's Simple Storage", "2.1.0")
+    m.slot = 3u32
+    m.side = .Both
+    m.kind = .Mod
+    m.origin = .Sideloaded
+    m.quarantined = true
+    m.traps = 3u32
+    m.trap_reason = "index out of bounds"
+    m.caps_mask = 0x1038u64
+    m.hooks_mask = 0x47u64
+    m.description = "Simple storage."
+    m.parent_id = "toms-suite"
+    m.icon_path = "assets/toms_storage/icon.png"
+    m.website = "https://example.org"
+    m.issues = "https://example.org/issues"
+    m.source = "https://example.org/src"
+    m.licenses.push("MIT")
+    m.authors.push("tom5454")
+    m.namespaces.push("toms_storage")
+    m.deps.push(ModDep { id: "marrow", req: ">=0.3.6" })
+    m.links.push(ModLink { key: "modmenu.wiki", url: "https://example.org/wiki" })
+    let ppl: Vec<CreditPerson> = Vec.new<CreditPerson>()
+    ppl.push(CreditPerson { name: "tom5454", email: "t@example.org", homepage: "" })
+    m.credits.push(CreditGroup { role: "Author", people: move ppl })
+    m.dummy_parent = .Some(DummyParent {
+        id: "toms-suite"
+        name: "Tom's Suite"
+        description: "Group"
+        icon_path: "inherit"
+        badges_mask: BADGE_LIBRARY
+    })
+    m.has_config_screen = true
+
+    let list: Vec<ModRecord> = Vec.new<ModRecord>()
+    list.push(move m)
+    let raw: Vec<u8> = encode_mmet_v1(list.view_of())
+    let .Ok(dec) = decode_mmet_v1(raw.view_of()) else { assert false; return }
+    assert dec.len() == 1u64
+    assert dec[0u64].id == "tomsstorage"
+    assert dec[0u64].slot == 3u32
+    assert dec[0u64].quarantined && dec[0u64].traps == 3u32
+    assert dec[0u64].trap_reason == "index out of bounds"
+    assert dec[0u64].namespaces[0u64] == "toms_storage"
+    assert dec[0u64].deps[0u64].req == ">=0.3.6"
+    assert dec[0u64].links[0u64].key == "modmenu.wiki"
+    assert dec[0u64].credits[0u64].people[0u64].email == "t@example.org"
+    assert dec[0u64].dummy_parent.is_some()
+
+    // Every single prefix truncation must fail closed with zero traps.
+    let cut: u64 = 0u64
+    while cut < raw.len() {
+        assert decode_mmet_v1(raw.view_of()[0u64..cut]) is .Err(_)
+        cut += 1u64
+    }
+
+    // Trailing byte, bad magic, bad version, bad enum, invalid UTF-8.
+    let trailing: Vec<u8> = raw.slice(0u64, raw.len())
+    trailing.push(0u8)
+    assert decode_mmet_v1(trailing.view_of()) is .Err(.TrailingBytes)
+
+    let bad_magic: Vec<u8> = raw.slice(0u64, raw.len())
+    bad_magic[0u64] = 0xFFu8
+    assert decode_mmet_v1(bad_magic.view_of()) is .Err(.BadMagic)
+
+    let bad_ver: Vec<u8> = raw.slice(0u64, raw.len())
+    bad_ver[4u64] = 99u8
+    assert decode_mmet_v1(bad_ver.view_of()) is .Err(.BadVersion)
+
+    let bad_side: Vec<u8> = raw.slice(0u64, raw.len())
+    bad_side[16u64] = 7u8
+    assert decode_mmet_v1(bad_side.view_of()) is .Err(.InvalidEnum)
+
+    // Corrupt first byte of `id` string (offset 12 + 40 + 4 = 56) with invalid UTF-8.
+    let bad_utf8: Vec<u8> = raw.slice(0u64, raw.len())
+    bad_utf8[56u64] = 0xFFu8
+    assert decode_mmet_v1(bad_utf8.view_of()) is .Err(.InvalidUtf8)
+}
+
+test "content_pack_registers_open_menu_keybind" {
+    let b: content.ContentPackBuilder = content.ContentPackBuilder.new()
+    register_content(mut b)
+    let res: Result<Vec<u8>, content.ContentError> = content.ContentPackBuilder.finish_checked(move b)
+    let .Ok(raw) = res else { assert false; return }
+    assert content.count_of(raw.view_of(), content.TBL_BLOCK) == 0u32
+    assert content.count_of(raw.view_of(), content.TBL_ITEM) == 0u32
+    assert content.count_of(raw.view_of(), content.TBL_KEYBIND) == 1u32
+}
+
+test "client_command_parser" {
+    assert parse_client_command("modmenu") == .OpenMods
+    assert parse_client_command("  /MODMENU   ") == .OpenMods
+    assert parse_client_command("modmenu open") == .OpenMods
+    assert parse_client_command("modmenu mods") == .OpenMods
+    assert parse_client_command("modmenu config") == .OpenConfig
+    assert parse_client_command("modmenu OPTIONS") == .OpenConfig
+    assert parse_client_command("modmenu reload") == .Reload
+    assert parse_client_command("modmenu reset") == .Reset
+    assert parse_client_command("modmenu status") == .Status
+    assert parse_client_command("modmenu unknown") == .Help
+    assert parse_client_command("modmenu2") == .Ignore
+    assert parse_client_command("gamemode creative") == .Ignore
+    assert parse_client_command("") == .Ignore
+}

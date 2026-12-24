@@ -1,0 +1,1110 @@
+namespace modmenu
+
+// Core mod metadata model, badge palette, parent/child tree builder,
+// version/number helpers, capability labels, URL validator, and PNG IHDR probe.
+//
+// All colors use Marrow's canonical `0xRRGGBBAA` byte order (converted from
+// upstream Minecraft `0xAARRGGBB`).
+
+/// Maximum number of mods tracked in a single `ModCatalog` (including dummy parents and builtins).
+pub const MAX_CATALOG_MODS: u64 = 1024u64
+/// Maximum byte length of an external URL accepted by `is_safe_external_url`.
+pub const MAX_URL_BYTES: u64 = 2048u64
+/// Maximum square PNG icon dimension accepted for `Ui.sprite` (`SPRITE_ATLAS_DIM`).
+pub const MAX_ICON_DIM: u32 = 2048u32
+/// Sentinel value meaning "no Marrow runtime slot assigned" (builtin or dummy parent).
+pub const NO_MOD_SLOT: u32 = 0xFFFF_FFFFu32
+/// Sentinel value meaning "no parent / no index".
+pub const NO_INDEX: u32 = 0xFFFF_FFFFu32
+
+/// Badge bit: `Library` (upstream `0xFF107454` / `0xFF093929`).
+pub const BADGE_LIBRARY: u32 = 1u32 << 0u32
+/// Badge bit: `Client` (upstream `0xFF2B4B7C` / `0xFF0E2A55`).
+pub const BADGE_CLIENT: u32 = 1u32 << 1u32
+/// Badge bit: `Server` (Marrow server-only mod).
+pub const BADGE_SERVER: u32 = 1u32 << 2u32
+/// Badge bit: `Deprecated` (upstream `0xFF841426` / `0xFF530C17`).
+pub const BADGE_DEPRECATED: u32 = 1u32 << 3u32
+/// Badge bit: `Modpack` (upstream `0xFF7A2B7C` / `0xFF510D54`).
+pub const BADGE_MODPACK: u32 = 1u32 << 4u32
+/// Badge bit: `Minecraft` (upstream `0xFF6F6C6A` / `0xFF31302F`).
+pub const BADGE_MINECRAFT: u32 = 1u32 << 5u32
+/// Badge bit: `Marrow` (standalone Marrow runtime / core component).
+pub const BADGE_MARROW: u32 = 1u32 << 6u32
+/// Badge bit: `Quarantined` (isolated by Marrow's 3-in-60s trap firewall).
+pub const BADGE_QUARANTINED: u32 = 1u32 << 7u32
+/// Badge bit: `Sideloaded` (loaded outside the root modpack lockfile).
+pub const BADGE_SIDELOADED: u32 = 1u32 << 8u32
+/// Bitmask of all canonical built-in badge bits.
+pub const BADGE_ALL_MASK: u32 = 0x01FFu32
+
+/// Default badge text color (`0xCACACAFF`, matching upstream `0xFFCACACA`).
+pub const BADGE_TEXT_RGBA: u32 = 0xCACACAFFu32
+/// Default Java icon background when `random_java_colors` is `false` (upstream `0xFFDD5656`).
+pub const JAVA_DEFAULT_BG_RGBA: u32 = 0xDD5656FFu32
+
+/// Privileged host capability mask (`Fs`, `NetRaw`, `Process`).
+pub const CAP_HOST_PRIV_MASK: u64 = 0x0007_0000u64
+/// Sensitive engine capability mask (`Mic`, `InputWrite`, `MenuWrite`, `Host`).
+pub const CAP_SENSITIVE_MASK: u64 = (1u64 << 14u64) | (1u64 << 10u64) | (1u64 << 11u64) | (1u64 << 9u64)
+
+/// Canonical badge variants in deterministic display order.
+@derive(Copy, Eq)
+pub enum Badge {
+    /// Quarantined by Marrow's trap firewall.
+    Quarantined
+    /// Deprecated or legacy module.
+    Deprecated
+    /// Library or API package.
+    Library
+    /// Client-side-only mod.
+    Client
+    /// Server-side-only mod.
+    Server
+    /// Provided by the active modpack.
+    Modpack
+    /// Sideloaded external mod.
+    Sideloaded
+    /// Base Minecraft game.
+    Minecraft
+    /// Standalone Marrow runtime.
+    Marrow
+}
+
+/// Execution side of a Marrow package.
+@derive(Copy, Eq)
+pub enum ModSide {
+    /// Client only.
+    Client
+    /// Server only.
+    Server
+    /// Both client and server.
+    Both
+}
+
+/// Marrow package kind matching `manifest.PkgKind`.
+@derive(Copy, Eq)
+pub enum ModKind {
+    /// Stateful runtime mod.
+    Mod
+    /// Reusable library package.
+    Library
+    /// Composable UI or gameplay kit.
+    Kit
+    /// Root modpack manifest.
+    Pack
+}
+
+/// How a mod entry entered the running instance.
+@derive(Copy, Eq)
+pub enum ModOrigin {
+    /// Built-in runtime component (`minecraft`, `marrow`, `java`).
+    Builtin
+    /// Included in the fused pack.
+    Pack
+    /// Sideloaded dynamically from an external `.clot`/`.bmod`.
+    Sideloaded
+    /// Synthetic virtual parent grouping child modules.
+    VirtualParent
+}
+
+/// Optional custom badge supplied by rich metadata.
+pub struct CustomBadge {
+    /// Short display label.
+    pub label: str
+    /// 1px outer outline color (`0xRRGGBBAA`).
+    pub outline_rgba: u32
+    /// Interior fill color (`0xRRGGBBAA`).
+    pub fill_rgba: u32
+}
+
+/// Host-supplied update availability record (zero `NetRaw` in Mod Menu).
+pub struct UpdateInfo {
+    /// Whether a newer compatible version is available.
+    pub available: bool
+    /// Latest version string (for example `"0.2.0"`).
+    pub version: str
+    /// Source label (for example `"Marrow Registry"`).
+    pub source_name: str
+    /// Optional custom message overriding the default `v%s on %s` text.
+    pub message: str
+    /// Optional download URL (validated by `is_safe_external_url` before use).
+    pub download_url: str
+    /// Stability channel of the offered update.
+    pub channel: UpdateChannel
+}
+
+/// Named hyperlink shown under `Links:` in the details pane.
+pub struct ModLink {
+    /// Translation key (for example `"modmenu.discord"`) or custom label.
+    pub key: str
+    /// Target URL (`https://`, `http://`, or `mailto:`).
+    pub url: str
+}
+
+/// Dependency, optional dependency, or conflict entry.
+pub struct ModDep {
+    /// Target mod identifier.
+    pub id: str
+    /// Version requirement string (for example `">=0.1.0"` or `"*"`).
+    pub req: str
+}
+
+/// One credited author or contributor with optional contact info.
+pub struct CreditPerson {
+    /// Display name.
+    pub name: str
+    /// Optional email address (opened/copied as `mailto:`).
+    pub email: str
+    /// Optional homepage URL.
+    pub homepage: str
+}
+
+/// Contributors grouped under one role (for example `"Author"`, `"Contributor"`).
+pub struct CreditGroup {
+    /// Role name (for example `"Author"`, `"Contributor"`, `"Translator"`).
+    pub role: str
+    /// Credited people in display order.
+    pub people: Vec<CreditPerson>
+}
+
+/// Metadata for a virtual (dummy) parent mod declared by a child module.
+pub struct DummyParent {
+    /// Virtual parent mod ID.
+    pub id: str
+    /// Optional display name (defaults to `id`).
+    pub name: str
+    /// Optional description.
+    pub description: str
+    /// Optional icon VFS path, or `"inherit"` to reuse the child's icon.
+    pub icon_path: str
+    /// Badge bitmask (for example `BADGE_LIBRARY`).
+    pub badges_mask: u32
+}
+
+/// Resolved metadata and live status for one mod entry.
+pub struct ModRecord {
+    /// Canonical unique mod ID.
+    pub id: str
+    /// Raw manifest display name.
+    pub name: str
+    /// Localized display name (honoring `translate_names`).
+    pub translated_name: str
+    /// Raw version string (empty for virtual parents or unknown).
+    pub version: str
+    /// Raw manifest description.
+    pub description: str
+    /// Localized description (honoring `translate_descriptions`).
+    pub translated_description: str
+    /// Plain-text localized summary (QuickText/section codes stripped).
+    pub summary: str
+    /// Execution side.
+    pub side: ModSide
+    /// Package classification.
+    pub kind: ModKind
+    /// Entry origin.
+    pub origin: ModOrigin
+    /// Marrow runtime slot index, or `NO_MOD_SLOT`.
+    pub slot: u32
+    /// `true` for real loaded/builtin entries; `false` for virtual dummy parents.
+    pub is_real: bool
+    /// `true` when this entry came from a bare `Core.mod_meta` slot without `MMET` strings.
+    pub is_partial_slot: bool
+    /// `true` when dispatch is enabled in the runtime.
+    pub enabled: bool
+    /// `true` when quarantined by Marrow's trap firewall.
+    pub quarantined: bool
+    /// Cumulative runtime traps recorded for this slot.
+    pub traps: u32
+    /// Optional human-readable last trap reason.
+    pub trap_reason: str
+    /// Most recent hook dispatch duration in microseconds.
+    pub last_us: u32
+    /// Granted Marrow capability bitmask.
+    pub caps_mask: u64
+    /// Subscribed Marrow hook bitmask.
+    pub hooks_mask: u64
+    /// Built-in badge bitmask (`BADGE_*`).
+    pub badges_mask: u32
+    /// Optional custom badges.
+    pub custom_badges: Vec<CustomBadge>
+    /// Declared parent mod ID (empty when root).
+    pub parent_id: str
+    /// Optional dummy-parent metadata when `parent_id` is not a real loaded mod.
+    pub dummy_parent: Option<DummyParent>
+    /// VFS path to the mod's square PNG icon (empty uses fallback).
+    pub icon_path: str
+    /// Precomputed `xxh64(icon_path, 0)` sprite key (`0` when absent/invalid).
+    pub icon_key: u64
+    /// Validated square icon texel size (`0` when unknown/unprobed).
+    pub icon_dim: u32
+    /// Homepage URL (empty if absent).
+    pub website: str
+    /// Issue tracker URL (empty if absent).
+    pub issues: str
+    /// Source repository URL (empty if absent).
+    pub source: str
+    /// Additional named links.
+    pub links: Vec<ModLink>
+    /// SPDX license strings.
+    pub licenses: Vec<str>
+    /// Authors in declaration order.
+    pub authors: Vec<str>
+    /// Sorted role-grouped credits.
+    pub credits: Vec<CreditGroup>
+    /// Required dependencies.
+    pub deps: Vec<ModDep>
+    /// Optional dependencies.
+    pub optional_deps: Vec<ModDep>
+    /// Incompatible packages.
+    pub breaks: Vec<ModDep>
+    /// Virtual capability/API tokens provided.
+    pub provides: Vec<str>
+    /// Owned Minecraft resource namespaces (for example `["toms_storage"]`).
+    pub namespaces: Vec<str>
+    /// `true` when the mod (or a provider) exposes an openable config screen.
+    pub has_config_screen: bool
+    /// Optional mod ID providing the config screen on this mod's behalf.
+    pub config_provider_id: str
+    /// `true` when the mod allows update checks in its metadata.
+    pub allows_update_checks: bool
+    /// Optional host-supplied update record.
+    pub update_info: Option<UpdateInfo>
+    /// `true` when at least one child module has an available update.
+    pub child_has_update: bool
+}
+
+/// Resolved mod catalog with flattened, cycle-free parent/child tree indices.
+pub struct ModCatalog {
+    /// All mod records (real, builtin, and synthesized dummy parents).
+    pub mods: Vec<ModRecord>
+    /// Indices into `mods` for root entries (no resolved parent).
+    pub roots: Vec<u32>
+    /// Per-mod resolved root parent index into `mods`, or `NO_INDEX` for roots.
+    pub parent_of: Vec<u32>
+    /// Per-mod list of direct child indices into `mods`.
+    pub children_of: Vec<Vec<u32>>
+    /// Number of parent cycles broken while building the catalog.
+    pub cycles_broken: u32
+    /// `true` when at least one loaded slot lacked rich `MMET` metadata.
+    pub has_partial_slots: bool
+}
+
+/// Kind of visible row rendered in `ModsScreen`'s left list.
+@derive(Copy, Eq)
+pub enum RowKind {
+    /// Root mod with no visible children.
+    Independent
+    /// Root mod with one or more visible children (collapsible).
+    Parent
+    /// Indented child module under an expanded `Parent`.
+    Child
+}
+
+/// One flattened visible row in `ModsScreen`'s left list.
+@derive(Copy, Eq)
+pub struct ListRow {
+    /// Index into `ModCatalog.mods`.
+    pub mod_idx: u32
+    /// Row classification.
+    pub kind: RowKind
+    /// Parent row's index into `ModCatalog.mods` (for `Child`), or `NO_INDEX`.
+    pub parent_mod_idx: u32
+    /// `true` when this `Child` is the last emitted child of its parent.
+    pub bottom_child: bool
+    /// For `Parent`: number of children matching the active search/filter.
+    pub shown_children: u32
+    /// For `Parent`: total number of children attached to this parent.
+    pub total_children: u32
+    /// For `Parent`: whether children are currently expanded.
+    pub expanded: bool
+}
+
+/// Human-readable Marrow capability permission entry (matching `MarrowMC/registry`).
+pub struct CapPermission {
+    /// Capability bit index (`0..18`).
+    pub bit: u32
+    /// Short capability name (for example `"Hud"`, `"Fs"`).
+    pub name: str
+    /// Player-facing label (for example `"On-screen UI"`).
+    pub label: str
+    /// `true` for privileged outside-game host capabilities (`Fs`, `NetRaw`, `Process`).
+    pub is_host_priv: bool
+    /// `true` for sensitive engine capabilities (`Mic`, `InputWrite`, `MenuWrite`, `Host`).
+    pub is_sensitive: bool
+}
+
+/// Validated PNG `IHDR` dimensions from a 24-byte header probe.
+@derive(Copy, Eq)
+pub struct PngIhdr {
+    /// Image width in pixels.
+    pub width: u32
+    /// Image height in pixels.
+    pub height: u32
+}
+
+/// Returns the bitmask bit for `badge`.
+@budget(max_heap_allocs: 0)
+pub fn badge_bit(badge: Badge) -> u32 {
+    match badge {
+        .Library => BADGE_LIBRARY,
+        .Client => BADGE_CLIENT,
+        .Server => BADGE_SERVER,
+        .Deprecated => BADGE_DEPRECATED,
+        .Modpack => BADGE_MODPACK,
+        .Minecraft => BADGE_MINECRAFT,
+        .Marrow => BADGE_MARROW,
+        .Quarantined => BADGE_QUARANTINED,
+        .Sideloaded => BADGE_SIDELOADED,
+    }
+}
+
+/// Returns `(outline_rgba, fill_rgba)` in `0xRRGGBBAA` for `badge`.
+@budget(max_heap_allocs: 0)
+pub fn badge_colors(badge: Badge) -> (u32, u32) {
+    match badge {
+        .Library => (0x107454FFu32, 0x093929FFu32),
+        .Client => (0x2B4B7CFFu32, 0x0E2A55FFu32),
+        .Server => (0x8A5A19FFu32, 0x4A2E0BFFu32),
+        .Deprecated => (0x841426FFu32, 0x530C17FFu32),
+        .Modpack => (0x7A2B7CFFu32, 0x510D54FFu32),
+        .Minecraft => (0x6F6C6AFFu32, 0x31302FFFu32),
+        .Marrow => (0xB8293DFFu32, 0x52111BFFu32),
+        .Quarantined => (0xD93829FFu32, 0x5E120CFFu32),
+        .Sideloaded => (0x5E6B73FFu32, 0x262C30FFu32),
+    }
+}
+
+/// Returns the canonical display order of all 9 built-in badges.
+@budget(max_heap_allocs: 0)
+pub fn badge_order() -> [Badge; 9] {
+    [
+        Badge.Quarantined,
+        Badge.Library,
+        Badge.Client,
+        Badge.Server,
+        Badge.Deprecated,
+        Badge.Modpack,
+        Badge.Sideloaded,
+        Badge.Minecraft,
+        Badge.Marrow,
+    ]
+}
+
+/// Parses a metadata-declared badge key (`"library"`, `"deprecated"`) matching upstream `Badge.convert`.
+@budget(max_heap_allocs: 0)
+pub fn parse_declared_badge_key(key: str) -> u32 {
+    if ascii_eq_ci_trimmed(key, "library") {
+        BADGE_LIBRARY
+    } else if ascii_eq_ci_trimmed(key, "deprecated") {
+        BADGE_DEPRECATED
+    } else {
+        0u32
+    }
+}
+
+/// Returns `true` when `m` carries the `Library` badge.
+@budget(max_heap_allocs: 0)
+pub fn mod_is_library(m: ModRecord) -> bool {
+    (m.badges_mask & BADGE_LIBRARY) != 0u32
+}
+
+/// Returns `true` when `m` is hidden by `cfg.hidden_mods`.
+@budget(max_heap_allocs: 0)
+pub fn mod_is_hidden(m: ModRecord, cfg: Config) -> bool {
+    str_set_contains(cfg.hidden_mods.view_of(), m.id)
+}
+
+/// Returns `true` when `m` has an openable config screen not suppressed by `cfg.hidden_configs` or `error_ids`.
+@budget(max_heap_allocs: 0)
+pub fn mod_has_config(m: ModRecord, cfg: Config, error_ids: [str]) -> bool {
+    if !m.has_config_screen || m.quarantined {
+        return false
+    }
+    if str_set_contains(cfg.hidden_configs.view_of(), m.id) {
+        return false
+    }
+    !str_set_contains(error_ids, m.id)
+}
+
+/// Returns `true` when `m` allows update checks and is not in `cfg.disable_update_checker`.
+@budget(max_heap_allocs: 0)
+pub fn mod_allows_updates(m: ModRecord, cfg: Config) -> bool {
+    m.allows_update_checks && !str_set_contains(cfg.disable_update_checker.view_of(), m.id)
+}
+
+/// Returns `true` when `m` has an available update at or above `cfg.update_channel`.
+@budget(max_heap_allocs: 0)
+pub fn mod_has_update(m: ModRecord, cfg: Config) -> bool {
+    if !cfg.update_checker || !mod_allows_updates(m, cfg) {
+        return false
+    }
+    match m.update_info {
+        .Some(info) => info.available && update_channel_rank(info.channel) >= update_channel_rank(cfg.update_channel),
+        .None => false,
+    }
+}
+
+/// Returns `true` when `m` or any of its children has an active update under `cfg`.
+@budget(max_heap_allocs: 0)
+pub fn mod_or_child_has_update(m: ModRecord, cfg: Config) -> bool {
+    if !cfg.update_checker || !mod_allows_updates(m, cfg) {
+        return false
+    }
+    mod_has_update(m, cfg) || m.child_has_update
+}
+
+/// Constructs a minimal `ModRecord` with empty optional fields.
+pub fn mod_record_new(id: str, name: str, version: str) -> ModRecord {
+    ModRecord {
+        id: id.clone()
+        name: name.clone()
+        translated_name: name.clone()
+        version: version.clone()
+        description: ""
+        translated_description: ""
+        summary: ""
+        side: .Both
+        kind: .Mod
+        origin: .Pack
+        slot: NO_MOD_SLOT
+        is_real: true
+        is_partial_slot: false
+        enabled: true
+        quarantined: false
+        traps: 0u32
+        trap_reason: ""
+        last_us: 0u32
+        caps_mask: 0u64
+        hooks_mask: 0u64
+        badges_mask: 0u32
+        custom_badges: Vec.new<CustomBadge>()
+        parent_id: ""
+        dummy_parent: .None
+        icon_path: ""
+        icon_key: 0u64
+        icon_dim: 0u32
+        website: ""
+        issues: ""
+        source: ""
+        links: Vec.new<ModLink>()
+        licenses: Vec.new<str>()
+        authors: Vec.new<str>()
+        credits: Vec.new<CreditGroup>()
+        deps: Vec.new<ModDep>()
+        optional_deps: Vec.new<ModDep>()
+        breaks: Vec.new<ModDep>()
+        provides: Vec.new<str>()
+        namespaces: Vec.new<str>()
+        has_config_screen: false
+        config_provider_id: ""
+        allows_update_checks: true
+        update_info: .None
+        child_has_update: false
+    }
+}
+
+/// Applies automatic side, kind, origin, and quarantine badges to `m`.
+pub fn mod_apply_auto_badges(mut m: ModRecord) {
+    if m.side == .Client {
+        m.badges_mask = m.badges_mask | BADGE_CLIENT
+    } else if m.side == .Server {
+        m.badges_mask = m.badges_mask | BADGE_SERVER
+    }
+    if m.kind == .Library || m.kind == .Kit {
+        m.badges_mask = m.badges_mask | BADGE_LIBRARY
+    }
+    if m.origin == .Sideloaded {
+        m.badges_mask = m.badges_mask | BADGE_SIDELOADED
+    }
+    if m.quarantined {
+        m.badges_mask = m.badges_mask | BADGE_QUARANTINED
+    }
+    if m.id == "minecraft" {
+        m.badges_mask = m.badges_mask | BADGE_MINECRAFT
+        m.allows_update_checks = false
+    } else if m.id == "marrow" {
+        m.badges_mask = m.badges_mask | BADGE_MARROW | BADGE_LIBRARY
+    } else if m.id == "java" {
+        m.badges_mask = m.badges_mask | BADGE_LIBRARY
+        m.allows_update_checks = false
+    }
+    // Built-in entries can never carry the Modpack badge (matching upstream).
+    if m.origin == .Builtin {
+        m.badges_mask = m.badges_mask & (~BADGE_MODPACK)
+    }
+}
+
+/// Returns an empty `ModCatalog`.
+pub fn catalog_empty() -> ModCatalog {
+    ModCatalog {
+        mods: Vec.new<ModRecord>()
+        roots: Vec.new<u32>()
+        parent_of: Vec.new<u32>()
+        children_of: Vec.new<Vec<u32>>()
+        cycles_broken: 0u32
+        has_partial_slots: false
+    }
+}
+
+/// Finds the index of `id` in `mods`, or `NO_INDEX` when absent.
+@budget(max_heap_allocs: 0)
+pub fn find_mod_index(mods: [ModRecord], id: str) -> u32 {
+    if id.is_empty() {
+        return NO_INDEX
+    }
+    let i: u64 = 0u64
+    while i < mods.len() {
+        if mods[i].id == id {
+            return i.to_u32()
+        }
+        i += 1u64
+    }
+    NO_INDEX
+}
+
+priv fn make_dummy_parent_record(child: ModRecord, pid: str) -> ModRecord {
+    let rec: ModRecord = mod_record_new(pid, pid, "")
+    rec.is_real = false
+    rec.origin = .VirtualParent
+    rec.allows_update_checks = false
+    rec.icon_path = "assets/modmenu/unknown_parent.png"
+    rec.icon_key = prim.id_hash_full(rec.icon_path)
+    if child.dummy_parent is .Some(dp) {
+        if !dp.name.is_empty() {
+            rec.name = dp.name.clone()
+            rec.translated_name = dp.name.clone()
+        }
+        if !dp.description.is_empty() {
+            rec.description = dp.description.clone()
+            rec.translated_description = dp.description.clone()
+            rec.summary = strip_formatting(dp.description)
+        }
+        if dp.icon_path == "inherit" {
+            rec.icon_path = child.icon_path.clone()
+            rec.icon_key = child.icon_key
+            rec.icon_dim = child.icon_dim
+        } else if !dp.icon_path.is_empty() {
+            rec.icon_path = dp.icon_path.clone()
+            rec.icon_key = prim.id_hash_full(rec.icon_path)
+        }
+        rec.badges_mask = dp.badges_mask & BADGE_ALL_MASK
+    }
+    rec
+}
+
+/// Builds a `ModCatalog` from `records`, deduplicating by `id` (first wins),
+/// rejecting self-parents, breaking parent cycles, flattening multi-hop parents
+/// to their root (matching upstream `ModMenu.onInitializeClient`), synthesizing
+/// virtual dummy parents, and propagating `child_has_update`.
+pub fn catalog_from_records(move records: Vec<ModRecord>, cfg: Config) -> ModCatalog {
+    let mods: Vec<ModRecord> = Vec.new<ModRecord>()
+    let has_partial: bool = false
+    for r in move records {
+        if mods.len() >= MAX_CATALOG_MODS {
+            break
+        }
+        if r.id.is_empty() || find_mod_index(mods.view_of(), r.id) != NO_INDEX {
+            continue
+        }
+        let rec: ModRecord = move r
+        if rec.parent_id == rec.id {
+            rec.parent_id = ""
+            rec.dummy_parent = .None
+        }
+        if rec.translated_name.is_empty() {
+            rec.translated_name = rec.name.clone()
+        }
+        if rec.translated_description.is_empty() && !rec.description.is_empty() {
+            rec.translated_description = rec.description.clone()
+        }
+        if rec.summary.is_empty() && !rec.translated_description.is_empty() {
+            rec.summary = strip_formatting(rec.translated_description)
+        }
+        if rec.is_partial_slot {
+            has_partial = true
+        }
+        rec.child_has_update = false
+        mod_apply_auto_badges(mut rec)
+        mods.push(move rec)
+    }
+
+    let initial_n: u64 = mods.len()
+    let resolved_parent: Vec<u32> = Vec.filled<u32>(initial_n, NO_INDEX)
+    let cycles_broken: u32 = 0u32
+    let visited: Vec<u32> = Vec.new<u32>()
+
+    let i: u64 = 0u64
+    while i < initial_n {
+        let pid: str = mods[i].parent_id.clone()
+        if pid.is_empty() {
+            i += 1u64
+            continue
+        }
+        visited.clear()
+        visited.push(i.to_u32())
+        let cur_pid: str = move pid
+        let final_parent: u32 = NO_INDEX
+        let hops: u64 = 0u64
+        while !cur_pid.is_empty() && hops < MAX_CATALOG_MODS {
+            hops += 1u64
+            let p_idx: u32 = find_mod_index(mods.view_of(), cur_pid)
+            if p_idx == NO_INDEX {
+                if mods.len() < MAX_CATALOG_MODS {
+                    let dummy: ModRecord = make_dummy_parent_record(mods[i], cur_pid)
+                    p_idx = mods.len().to_u32()
+                    mods.push(move dummy)
+                    resolved_parent.push(NO_INDEX)
+                    final_parent = p_idx
+                } else {
+                    final_parent = NO_INDEX
+                }
+                break
+            }
+            if u32_slice_contains(visited.view_of(), p_idx) {
+                cycles_broken += 1u32
+                final_parent = NO_INDEX
+                break
+            }
+            visited.push(p_idx)
+            let next_pid: str = mods[p_idx.to_u64()].parent_id.clone()
+            if next_pid.is_empty() {
+                final_parent = p_idx
+                break
+            }
+            cur_pid = move next_pid
+        }
+        resolved_parent[i] = final_parent
+        i += 1u64
+    }
+
+    let total_n: u64 = mods.len()
+    let children_of: Vec<Vec<u32>> = Vec.with_capacity<Vec<u32>>(total_n)
+    let k: u64 = 0u64
+    while k < total_n {
+        children_of.push(Vec.new<u32>())
+        k += 1u64
+    }
+    let roots: Vec<u32> = Vec.new<u32>()
+    let m_i: u64 = 0u64
+    while m_i < total_n {
+        let p: u32 = resolved_parent[m_i]
+        if p == NO_INDEX {
+            roots.push(m_i.to_u32())
+        } else {
+            children_of[p.to_u64()].push(m_i.to_u32())
+            if mod_has_update(mods[m_i], cfg) {
+                mods[p.to_u64()].child_has_update = true
+            }
+        }
+        m_i += 1u64
+    }
+
+    ModCatalog {
+        mods: move mods
+        roots: move roots
+        parent_of: move resolved_parent
+        children_of: move children_of
+        cycles_broken
+        has_partial_slots: has_partial
+    }
+}
+
+/// Recomputes `child_has_update` flags after `cfg.update_channel` or `cfg.update_checker` changes.
+pub fn catalog_refresh_child_updates(mut cat: ModCatalog, cfg: Config) {
+    let n: u64 = cat.mods.len()
+    let i: u64 = 0u64
+    while i < n {
+        cat.mods[i].child_has_update = false
+        i += 1u64
+    }
+    let j: u64 = 0u64
+    while j < n {
+        let p: u32 = cat.parent_of[j]
+        if p != NO_INDEX && mod_has_update(cat.mods[j], cfg) {
+            cat.mods[p.to_u64()].child_has_update = true
+        }
+        j += 1u64
+    }
+}
+
+@budget(max_heap_allocs: 0)
+priv fn u32_slice_contains(xs: [u32], v: u32) -> bool {
+    let i: u64 = 0u64
+    while i < xs.len() {
+        if xs[i] == v {
+            return true
+        }
+        i += 1u64
+    }
+    false
+}
+
+/// Computes the displayed mod count matching upstream `ModMenu.getDisplayedModCount()`.
+@budget(max_heap_allocs: 0)
+pub fn displayed_mod_count(cat: ModCatalog, cfg: Config) -> u32 {
+    let count: u32 = 0u32
+    let i: u64 = 0u64
+    while i < cat.mods.len() {
+        let is_child: bool = !cat.mods[i].parent_id.is_empty() && cat.parent_of[i] != NO_INDEX
+        if !cfg.count_children && is_child {
+            i += 1u64
+            continue
+        }
+        if !cfg.count_libraries && mod_is_library(cat.mods[i]) {
+            i += 1u64
+            continue
+        }
+        if !cfg.count_hidden_mods && mod_is_hidden(cat.mods[i], cfg) {
+            i += 1u64
+            continue
+        }
+        count += 1u32
+        i += 1u64
+    }
+    count
+}
+
+/// Returns `true` when at least one currently visible mod (or its child) has an available update,
+/// matching upstream `ModMenu.areModUpdatesAvailable()`.
+@budget(max_heap_allocs: 0)
+pub fn are_mod_updates_available(cat: ModCatalog, cfg: Config, error_ids: [str]) -> bool {
+    if !cfg.update_checker {
+        return false
+    }
+    let i: u64 = 0u64
+    while i < cat.mods.len() {
+        if mod_is_hidden(cat.mods[i], cfg) {
+            i += 1u64
+            continue
+        }
+        let has_cfg: bool = mod_has_config(cat.mods[i], cfg, error_ids)
+        if library_visibility_hides(cfg.show_libraries, mod_is_library(cat.mods[i]), has_cfg) {
+            i += 1u64
+            continue
+        }
+        if mod_or_child_has_update(cat.mods[i], cfg) {
+            return true
+        }
+        i += 1u64
+    }
+    false
+}
+
+/// Formats `n` with `Locale.ROOT` comma thousands grouping (for example `1234` -> `"1,234"`).
+pub fn format_number_root(n: u64) -> str {
+    let digits: str = "$n"
+    let raw: [u8] = digits
+    let len: u64 = raw.len()
+    if len <= 3u64 {
+        return digits
+    }
+    let out: std.bytes.Bytes = std.bytes.Bytes.with_capacity(len + (len / 3u64))
+    let i: u64 = 0u64
+    while i < len {
+        if i > 0u64 && ((len - i) % 3u64) == 0u64 {
+            out.push_byte(',')
+        }
+        out.push_byte(raw[i])
+        i += 1u64
+    }
+    try { out.to_str()? } catch { std.Malformed { .. } => digits }
+}
+
+/// Strips a leading `"version"`, `"ver"`, or `"v"` prefix after trimming (matching upstream `VersionUtil.stripPrefix`).
+pub fn strip_version_prefix(version: str) -> str {
+    let t: str = version.trim()
+    if t.starts_with("version") {
+        t[7u64..t.len()].clone()
+    } else if t.starts_with("ver") {
+        t[3u64..t.len()].clone()
+    } else if t.starts_with("v") {
+        t[1u64..t.len()].clone()
+    } else {
+        t
+    }
+}
+
+/// Returns `"v" + strip_version_prefix(version)`, or `""` when `version` is empty.
+pub fn prefixed_version(version: str) -> str {
+    let s: str = strip_version_prefix(version)
+    if s.is_empty() {
+        ""
+    } else {
+        "v$s"
+    }
+}
+
+/// Removes SemVer `+build` metadata (matching upstream `VersionUtil.removeBuildMetadata`).
+pub fn remove_build_metadata(version: str) -> str {
+    let idx: Option<u64> = try { .Some(version.find("+")?) } catch { std.NotFound { .. } => .None }
+    match idx {
+        .Some(pos) => version[0u64..pos].clone(),
+        .None => version.clone(),
+    }
+}
+
+/// Decodes a Marrow `Core.mc_code()` integer (for example `260401` -> `"26.4.1"`).
+pub fn decode_mc_code(code: u32) -> str {
+    if code == 0u32 {
+        return "26.4.1"
+    }
+    let major: u32 = code / 10000u32
+    let minor: u32 = (code / 100u32) % 100u32
+    let patch: u32 = code % 100u32
+    if major == 0u32 {
+        return "$code"
+    }
+    if patch == 0u32 {
+        "$major.$minor"
+    } else {
+        "$major.$minor.$patch"
+    }
+}
+
+@overflow(wrap)
+@budget(max_heap_allocs: 0)
+priv fn java_str_hash_i32(s: str) -> i32 {
+    let raw: [u8] = s
+    let h: u32 = 0u32
+    let i: u64 = 0u64
+    while i < raw.len() {
+        h = h * 31u32 + raw[i].to_u32()
+        i += 1u64
+    }
+    h.to_i32()
+}
+
+@overflow(wrap)
+@budget(max_heap_allocs: 0)
+priv fn java_lcg_next24(mut state: u64) -> u32 {
+    let mask: u64 = (1u64 << 48u64) - 1u64
+    state = (state * 0x5DEECE66Du64 + 0xBu64) & mask
+    (state >> 24u64).to_u32()
+}
+
+@budget(max_heap_allocs: 0)
+priv fn hsv_to_rgba(h: f32, s: f32, v: f32) -> u32 {
+    let hh: f32 = (h - std.f32.floor(h)) * 6.0f32
+    let sector: u32 = std.f32.floor(hh).to_u32() % 6u32
+    let f: f32 = hh - std.f32.floor(hh)
+    let p: f32 = v * (1.0f32 - s)
+    let q: f32 = v * (1.0f32 - f * s)
+    let t: f32 = v * (1.0f32 - (1.0f32 - f) * s)
+    let (r, g, b): (f32, f32, f32) = match sector {
+        0u32 => (v, t, p),
+        1u32 => (q, v, p),
+        2u32 => (p, v, t),
+        3u32 => (p, q, v),
+        4u32 => (t, p, v),
+        _ => (v, p, q),
+    }
+    let ri: u32 = clamp_u8_f32(r * 255.0f32)
+    let gi: u32 = clamp_u8_f32(g * 255.0f32)
+    let bi: u32 = clamp_u8_f32(b * 255.0f32)
+    (ri << 24u32) | (gi << 16u32) | (bi << 8u32) | 0xFFu32
+}
+
+@budget(max_heap_allocs: 0)
+priv fn clamp_u8_f32(x: f32) -> u32 {
+    if !std.f32.is_finite(x) || x <= 0.0f32 {
+        0u32
+    } else if x >= 255.0f32 {
+        255u32
+    } else {
+        std.f32.floor(x + 0.5f32).to_u32()
+    }
+}
+
+/// Computes the `0xRRGGBBAA` background color for the `java` entry icon, matching
+/// upstream `DrawingUtil.drawRandomVersionBackground`.
+@overflow(wrap)
+@budget(max_heap_allocs: 0)
+pub fn java_icon_bg_rgba(name: str, version: str, random_colors: bool) -> u32 {
+    if !random_colors {
+        return JAVA_DEFAULT_BG_RGBA
+    }
+    let seed_i32: i32 = java_str_hash_i32(name) + java_str_hash_i32(version)
+    let mask: u64 = (1u64 << 48u64) - 1u64
+    let seed_u64: u64 = seed_i32.to_i64().to_u64()
+    let st: u64 = (seed_u64 ^ 0x5DEECE66Du64) & mask
+    let inv24: f32 = 1.0f32 / 16777216.0f32
+    let hue: f32 = java_lcg_next24(mut st).to_f32() * inv24
+    let sat: f32 = 0.7f32 + (java_lcg_next24(mut st).to_f32() * inv24) * 0.1f32
+    hsv_to_rgba(hue, sat, 0.9f32)
+}
+
+/// Returns a deterministic `(bg_rgba, hi_rgba, lo_rgba)` palette for a mod's fallback pixel icon.
+@budget(max_heap_allocs: 0)
+pub fn fallback_icon_palette(mod_id: str) -> (u32, u32, u32) {
+    let h: u64 = prim.id_hash_full(mod_id)
+    let hue: f32 = (h & 0xFFFFu64).to_f32() / 65536.0f32
+    let bg: u32 = hsv_to_rgba(hue, 0.42f32, 0.42f32)
+    let hi: u32 = hsv_to_rgba(hue, 0.35f32, 0.62f32)
+    let lo: u32 = hsv_to_rgba(hue, 0.48f32, 0.24f32)
+    (bg, hi, lo)
+}
+
+/// Returns all 19 canonical Marrow capabilities ordered with sensitive and
+/// outside-game capabilities first (matching `MarrowMC/registry` `CAP_DISPLAY_ORDER`).
+pub fn cap_permissions_table() -> [CapPermission; 19] {
+    [
+        CapPermission { bit: 16u32, name: "Fs", label: "Read & write PC files", is_host_priv: true, is_sensitive: true },
+        CapPermission { bit: 17u32, name: "NetRaw", label: "Direct internet access", is_host_priv: true, is_sensitive: true },
+        CapPermission { bit: 18u32, name: "Process", label: "Run external programs", is_host_priv: true, is_sensitive: true },
+        CapPermission { bit: 14u32, name: "Mic", label: "Use your microphone", is_host_priv: false, is_sensitive: true },
+        CapPermission { bit: 13u32, name: "Audio", label: "Play sound", is_host_priv: false, is_sensitive: false },
+        CapPermission { bit: 10u32, name: "InputWrite", label: "Control player input", is_host_priv: false, is_sensitive: true },
+        CapPermission { bit: 11u32, name: "MenuWrite", label: "Interact with open menus", is_host_priv: false, is_sensitive: true },
+        CapPermission { bit: 9u32, name: "Host", label: "Manage server & mods", is_host_priv: false, is_sensitive: true },
+        CapPermission { bit: 2u32, name: "WorldWrite", label: "Change blocks & world", is_host_priv: false, is_sensitive: false },
+        CapPermission { bit: 1u32, name: "WorldRead", label: "Read nearby world", is_host_priv: false, is_sensitive: false },
+        CapPermission { bit: 6u32, name: "Net", label: "Multiplayer sync", is_host_priv: false, is_sensitive: false },
+        CapPermission { bit: 15u32, name: "Files", label: "Read mod config files", is_host_priv: false, is_sensitive: false },
+        CapPermission { bit: 12u32, name: "Save", label: "Save mod data", is_host_priv: false, is_sensitive: false },
+        CapPermission { bit: 8u32, name: "Machine", label: "Machines & automation", is_host_priv: false, is_sensitive: false },
+        CapPermission { bit: 7u32, name: "Gen", label: "World generation", is_host_priv: false, is_sensitive: false },
+        CapPermission { bit: 0u32, name: "Render", label: "Graphics & effects", is_host_priv: false, is_sensitive: false },
+        CapPermission { bit: 4u32, name: "Hud", label: "On-screen UI", is_host_priv: false, is_sensitive: false },
+        CapPermission { bit: 3u32, name: "Input", label: "Keyboard & mouse input", is_host_priv: false, is_sensitive: false },
+        CapPermission { bit: 5u32, name: "Assets", label: "Read mod assets", is_host_priv: false, is_sensitive: false },
+    ]
+}
+
+@budget(max_heap_allocs: 0)
+priv fn starts_with_ci(raw: [u8], lower: str) -> bool {
+    let p: [u8] = lower
+    if raw.len() < p.len() {
+        return false
+    }
+    let i: u64 = 0u64
+    while i < p.len() {
+        if ascii_lower_byte(raw[i]) != p[i] {
+            return false
+        }
+        i += 1u64
+    }
+    true
+}
+
+/// Validates an external link URL against a strict scheme allowlist (`https://`,
+/// `http://`, or `mailto:`). Rejects `file:`, `javascript:`, `data:`, `jar:`,
+/// whitespace, ASCII control bytes, backslashes, and URLs longer than `MAX_URL_BYTES`.
+@budget(max_heap_allocs: 0)
+pub fn is_safe_external_url(url: str) -> bool {
+    let raw: [u8] = url
+    let n: u64 = raw.len()
+    if n == 0u64 || n > MAX_URL_BYTES {
+        return false
+    }
+    let i: u64 = 0u64
+    while i < n {
+        let c: u8 = raw[i]
+        if c <= 0x20u8 || c == 0x7Fu8 || c == '\\' || c == '<' || c == '>' || c == '"' {
+            return false
+        }
+        i += 1u64
+    }
+    if starts_with_ci(raw, "https://") || starts_with_ci(raw, "http://") {
+        let host_start: u64 = if starts_with_ci(raw, "https://") { 8u64 } else { 7u64 }
+        if host_start >= n {
+            return false
+        }
+        let c0: u8 = raw[host_start]
+        if c0 == '/' || c0 == '?' || c0 == '#' || c0 == ':' || c0 == '@' {
+            return false
+        }
+        // Require at least one host character and forbid userinfo `@` before the first `/`.
+        let j: u64 = host_start
+        let has_dot_or_bracket: bool = false
+        while j < n {
+            let c: u8 = raw[j]
+            if c == '/' || c == '?' || c == '#' {
+                break
+            }
+            if c == '@' {
+                return false
+            }
+            if c == '.' || c == '[' {
+                has_dot_or_bracket = true
+            }
+            j += 1u64
+        }
+        return j > host_start && has_dot_or_bracket
+    }
+    if starts_with_ci(raw, "mailto:") {
+        let start: u64 = 7u64
+        if n <= start + 2u64 {
+            return false
+        }
+        let at_pos: u64 = 0u64
+        let j: u64 = start
+        while j < n {
+            let c: u8 = raw[j]
+            if c == '?' {
+                break
+            }
+            if c == '@' {
+                if at_pos != 0u64 || j == start {
+                    return false
+                }
+                at_pos = j
+            }
+            j += 1u64
+        }
+        return at_pos > start && at_pos + 2u64 < j
+    }
+    false
+}
+
+/// Parses and validates a PNG signature and `IHDR` width/height from the first `>= 24` bytes.
+@budget(max_heap_allocs: 0)
+pub fn parse_png_ihdr(head: [u8]) -> Option<PngIhdr> {
+    if head.len() < 24u64 {
+        return .None
+    }
+    if head[0u64] != 0x89u8
+        || head[1u64] != 'P'
+        || head[2u64] != 'N'
+        || head[3u64] != 'G'
+        || head[4u64] != 0x0Du8
+        || head[5u64] != 0x0Au8
+        || head[6u64] != 0x1Au8
+        || head[7u64] != 0x0Au8
+    {
+        return .None
+    }
+    if head[12u64] != 'I' || head[13u64] != 'H' || head[14u64] != 'D' || head[15u64] != 'R' {
+        return .None
+    }
+    let w: u32 = (head[16u64].to_u32() << 24u32)
+        | (head[17u64].to_u32() << 16u32)
+        | (head[18u64].to_u32() << 8u32)
+        | head[19u64].to_u32()
+    let h: u32 = (head[20u64].to_u32() << 24u32)
+        | (head[21u64].to_u32() << 16u32)
+        | (head[22u64].to_u32() << 8u32)
+        | head[23u64].to_u32()
+    if w == 0u32 || h == 0u32 {
+        return .None
+    }
+    .Some(PngIhdr { width: w, height: h })
+}
+
+/// Returns `true` when `ihdr` is a valid square icon fitting Marrow's UI sprite atlas.
+@budget(max_heap_allocs: 0)
+pub fn is_valid_square_icon(ihdr: PngIhdr) -> bool {
+    ihdr.width == ihdr.height && ihdr.width > 0u32 && ihdr.width <= MAX_ICON_DIM
+}
+
+/// Counts set bits in a 64-bit capability or hook bitmask.
+@budget(max_heap_allocs: 0)
+pub fn popcount_u64(mask: u64) -> u32 {
+    let x: u64 = mask
+    let c: u32 = 0u32
+    while x != 0u64 {
+        x = x & (x - 1u64)
+        c += 1u32
+    }
+    c
+}

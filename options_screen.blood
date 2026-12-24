@@ -1,0 +1,259 @@
+namespace modmenu
+
+// Native Minecraft-styled `ModMenuOptionsScreen` displaying all 21 UI-visible
+// upstream `ModMenuConfig` options in exact upstream order inside a scrollable
+// 2-column recessed well (matching vanilla `OptionsSubScreen` `addSmall`).
+
+/// Semantic widget ID for the options screen root region.
+pub const UI_ID_OPT_ROOT: str = "modmenu.options.root"
+/// Semantic widget ID for the options recessed well.
+pub const UI_ID_OPT_WELL: str = "modmenu.options.well"
+/// Semantic widget ID for the options scroll region.
+pub const UI_ID_OPT_SCROLL: str = "modmenu.options.scroll"
+/// Semantic widget ID for the options scrollbar.
+pub const UI_ID_OPT_BAR: str = "modmenu.options.bar"
+/// Semantic widget ID for `Reset Defaults`.
+pub const UI_ID_OPT_RESET: str = "modmenu.options.reset"
+/// Semantic widget ID for `Done`.
+pub const UI_ID_OPT_DONE: str = "modmenu.options.done"
+
+priv const OPT_COUNT: u64 = 21u64
+priv const OPT_ROWS: u64 = 11u64
+priv const OPT_BTN_H: f32 = 20.0f32
+priv const OPT_ROW_STEP: f32 = 24.0f32
+priv const OPT_COL_GAP: f32 = 10.0f32
+priv const OPT_HEADER_H: f32 = 32.0f32
+priv const OPT_FOOTER_H: f32 = 34.0f32
+priv const OPT_BAR_W: f32 = 8.0f32
+
+/// Result of rendering one frame of `ModMenuOptionsScreen`.
+@derive(Copy, Eq)
+pub struct OptionsScreenResult {
+    /// `true` when any option value changed on this frame.
+    pub changed: bool
+    /// `true` when `translate_names` or `translate_descriptions` changed.
+    pub relocalize: bool
+    /// `true` when the player clicked `Done`.
+    pub close_requested: bool
+}
+
+priv fn opt_id(idx: u64) -> str {
+    match idx {
+        0u64 => "modmenu.opt.sorting",
+        1u64 => "modmenu.opt.count_libraries",
+        2u64 => "modmenu.opt.compact_list",
+        3u64 => "modmenu.opt.count_children",
+        4u64 => "modmenu.opt.mods_button_style",
+        5u64 => "modmenu.opt.game_menu_button_style",
+        6u64 => "modmenu.opt.count_hidden_mods",
+        7u64 => "modmenu.opt.mod_count_location",
+        8u64 => "modmenu.opt.hide_mod_links",
+        9u64 => "modmenu.opt.show_libraries",
+        10u64 => "modmenu.opt.hide_mod_license",
+        11u64 => "modmenu.opt.hide_badges",
+        12u64 => "modmenu.opt.hide_mod_credits",
+        13u64 => "modmenu.opt.easter_eggs",
+        14u64 => "modmenu.opt.random_java_colors",
+        15u64 => "modmenu.opt.translate_names",
+        16u64 => "modmenu.opt.translate_descriptions",
+        17u64 => "modmenu.opt.update_checker",
+        18u64 => "modmenu.opt.button_update_badge",
+        19u64 => "modmenu.opt.update_channel",
+        _ => "modmenu.opt.quick_configure",
+    }
+}
+
+priv fn opt_label(idx: u64, cfg: Config, lbl: Labels) -> str {
+    match idx {
+        0u64 => sorting_button_text(lbl, cfg.sorting),
+        1u64 => "${lbl.opt_count_libs}: ${if cfg.count_libraries { lbl.val_counted } else { lbl.val_not_counted }}",
+        2u64 => "${lbl.opt_compact}: ${if cfg.compact_list { lbl.val_compact } else { lbl.val_standard }}",
+        3u64 => "${lbl.opt_count_children}: ${if cfg.count_children { lbl.val_counted } else { lbl.val_not_counted }}",
+        4u64 => {
+            let v: str = match cfg.mods_button_style {
+                .Classic => lbl.val_ts_classic.clone(),
+                .ReplaceRealms => lbl.val_ts_replace.clone(),
+                .Shrink => lbl.val_ts_shrink.clone(),
+                .Icon => lbl.val_ts_icon.clone(),
+            }
+            "${lbl.opt_title_style}: $v"
+        },
+        5u64 => {
+            let v: str = match cfg.game_menu_button_style {
+                .Insert => lbl.val_gs_insert.clone(),
+                .Icon => lbl.val_gs_icon.clone(),
+            }
+            "${lbl.opt_game_style}: $v"
+        },
+        6u64 => "${lbl.opt_count_hidden}: ${if cfg.count_hidden_mods { lbl.val_counted } else { lbl.val_not_counted }}",
+        7u64 => {
+            let v: str = match cfg.mod_count_location {
+                .TitleScreen => lbl.val_cl_title.clone(),
+                .ModsButton => lbl.val_cl_button.clone(),
+                .TitleScreenAndModsButton => lbl.val_cl_both.clone(),
+                .None => lbl.val_cl_none.clone(),
+            }
+            "${lbl.opt_count_loc}: $v"
+        },
+        8u64 => "${lbl.opt_hide_links}: ${if cfg.hide_mod_links { lbl.val_hidden } else { lbl.val_shown }}",
+        9u64 => libraries_button_text(lbl, cfg.show_libraries),
+        10u64 => "${lbl.opt_hide_license}: ${if cfg.hide_mod_license { lbl.val_hidden } else { lbl.val_shown }}",
+        11u64 => "${lbl.opt_hide_badges}: ${if cfg.hide_badges { lbl.val_hidden } else { lbl.val_shown }}",
+        12u64 => "${lbl.opt_hide_credits}: ${if cfg.hide_mod_credits { lbl.val_hidden } else { lbl.val_shown }}",
+        13u64 => "${lbl.opt_easter_eggs}: ${if cfg.easter_eggs { lbl.val_enabled } else { lbl.val_disabled }}",
+        14u64 => "${lbl.opt_java_colors}: ${if cfg.random_java_colors { lbl.val_java_vendor } else { lbl.val_java_red }}",
+        15u64 => "${lbl.opt_tr_names}: ${if cfg.translate_names { lbl.val_localized } else { lbl.val_not_localized }}",
+        16u64 => "${lbl.opt_tr_descs}: ${if cfg.translate_descriptions { lbl.val_localized } else { lbl.val_not_localized }}",
+        17u64 => "${lbl.opt_update_checker}: ${if cfg.update_checker { lbl.val_enabled } else { lbl.val_disabled }}",
+        18u64 => "${lbl.opt_button_badge}: ${if cfg.button_update_badge { lbl.val_shown } else { lbl.val_hidden }}",
+        19u64 => {
+            let v: str = match cfg.update_channel {
+                .Alpha => lbl.val_ch_alpha.clone(),
+                .Beta => lbl.val_ch_beta.clone(),
+                .Release => lbl.val_ch_release.clone(),
+            }
+            "${lbl.opt_update_channel}: $v"
+        },
+        _ => "${lbl.opt_quick_cfg}: ${if cfg.quick_configure { lbl.val_enabled } else { lbl.val_disabled }}",
+    }
+}
+
+priv fn opt_apply_click(idx: u64, mut cfg: Config, reverse: bool) -> bool {
+    match idx {
+        0u64 => { cfg.sorting = sorting_cycle(cfg.sorting, reverse); false },
+        1u64 => { cfg.count_libraries = !cfg.count_libraries; false },
+        2u64 => { cfg.compact_list = !cfg.compact_list; false },
+        3u64 => { cfg.count_children = !cfg.count_children; false },
+        4u64 => { cfg.mods_button_style = title_button_style_cycle(cfg.mods_button_style, reverse); false },
+        5u64 => { cfg.game_menu_button_style = game_menu_button_style_cycle(cfg.game_menu_button_style, reverse); false },
+        6u64 => { cfg.count_hidden_mods = !cfg.count_hidden_mods; false },
+        7u64 => { cfg.mod_count_location = mod_count_location_cycle(cfg.mod_count_location, reverse); false },
+        8u64 => { cfg.hide_mod_links = !cfg.hide_mod_links; false },
+        9u64 => { cfg.show_libraries = library_visibility_cycle(cfg.show_libraries, reverse); false },
+        10u64 => { cfg.hide_mod_license = !cfg.hide_mod_license; false },
+        11u64 => { cfg.hide_badges = !cfg.hide_badges; false },
+        12u64 => { cfg.hide_mod_credits = !cfg.hide_mod_credits; false },
+        13u64 => { cfg.easter_eggs = !cfg.easter_eggs; false },
+        14u64 => { cfg.random_java_colors = !cfg.random_java_colors; false },
+        15u64 => { cfg.translate_names = !cfg.translate_names; true },
+        16u64 => { cfg.translate_descriptions = !cfg.translate_descriptions; true },
+        17u64 => { cfg.update_checker = !cfg.update_checker; false },
+        18u64 => { cfg.button_update_badge = !cfg.button_update_badge; false },
+        19u64 => { cfg.update_channel = update_channel_cycle(cfg.update_channel, reverse); false },
+        _ => { cfg.quick_configure = !cfg.quick_configure; false },
+    }
+}
+
+/// Renders one frame of `ModMenuOptionsScreen`.
+pub fn render_options_screen(
+    mut cfg: Config,
+    lbl: Labels,
+    shift_down: bool,
+) -> OptionsScreenResult needs { marrow.Ui } {
+    let (raw_vw, raw_vh): (f32, f32) = marrow.Ui.viewport()
+    if !std.f32.is_finite(raw_vw) || !std.f32.is_finite(raw_vh) || raw_vw < 160.0f32 || raw_vh < 120.0f32 {
+        return OptionsScreenResult { changed: false, relocalize: false, close_requested: false }
+    }
+    let vw: f32 = px(raw_vw)
+    let vh: f32 = px(raw_vh)
+    let th: kit_vanilla.VanillaTheme = kit_vanilla.VanillaTheme.dark()
+
+    draw_menu_backdrop(vw, vh, OPT_HEADER_H, OPT_FOOTER_H)
+    marrow.Ui.r#region(UI_ID_OPT_ROOT, marrow.rect(0.0f32, 0.0f32, vw, vh), true)
+    draw_centered_text("modmenu.options.title", lbl.options_title, vw * 0.5f32, 12.0f32, COL_TEXT_WHITE, true)
+
+    let well_w: f32 = min_f32(460.0f32, vw - 16.0f32)
+    let well_x: f32 = px((vw - well_w) * 0.5f32)
+    let well_y: f32 = OPT_HEADER_H + 6.0f32
+    let well_h: f32 = max_f32(40.0f32, vh - well_y - OPT_FOOTER_H - 6.0f32)
+    let inner: marrow.Rect = kit_vanilla.mc_list_well_sdk(th, UI_ID_OPT_WELL, marrow.rect(well_x, well_y, well_w, well_h))
+
+    let content_h: f32 = OPT_ROWS.to_f32() * OPT_ROW_STEP + 10.0f32
+    let need_bar: bool = content_h > inner.h
+    let max_scroll: f32 = max_f32(0.0f32, content_h - inner.h)
+    let scroll_y: f32 = clamp_f32(
+        marrow.Ui.scroll_offset(UI_ID_OPT_SCROLL, inner, content_h, inner.h, OPT_ROW_STEP),
+        0.0f32,
+        max_scroll,
+    )
+    if need_bar {
+        let bar_r: marrow.Rect = marrow.rect(inner.x + inner.w - OPT_BAR_W, inner.y, OPT_BAR_W, inner.h)
+        let dragged: f32 = kit_vanilla.mc_scrollbar_sdk(th, UI_ID_OPT_BAR, bar_r, inner.h, content_h, scroll_y)
+        if dragged != scroll_y {
+            scroll_y = dragged
+            marrow.Ui.set_scroll_offset(UI_ID_OPT_SCROLL, scroll_y)
+        }
+    }
+
+    let area_w: f32 = if need_bar { max_f32(60.0f32, inner.w - OPT_BAR_W - 2.0f32) } else { inner.w }
+    let pad_x: f32 = 8.0f32
+    let grid_w: f32 = max_f32(40.0f32, area_w - pad_x * 2.0f32)
+    let col_w: f32 = px((grid_w - OPT_COL_GAP) * 0.5f32)
+    let col0_x: f32 = inner.x + pad_x
+    let col1_x: f32 = col0_x + col_w + OPT_COL_GAP
+
+    let changed: bool = false
+    let relocalize: bool = false
+    let tip_title: str = ""
+    let tip_body: str = ""
+
+    marrow.Ui.push_clip(marrow.rect(inner.x, inner.y, area_w, inner.h))
+    let snap_s: f32 = px(scroll_y)
+    let i: u64 = 0u64
+    while i < OPT_COUNT {
+        let row: u64 = i / 2u64
+        let col: u64 = i % 2u64
+        let by: f32 = px(inner.y + 6.0f32 + row.to_f32() * OPT_ROW_STEP - snap_s)
+        if by + OPT_BTN_H >= inner.y && by <= inner.y + inner.h {
+            let bx: f32 = if col == 0u64 { col0_x } else { col1_x }
+            let r: marrow.Rect = marrow.rect(bx, by, col_w, OPT_BTN_H)
+            let raw_lbl: str = opt_label(i, cfg, lbl)
+            let shown_lbl: str = trim_text_ellipsis(raw_lbl, col_w - 8.0f32)
+            if kit_vanilla.mc_button_sdk(th, opt_id(i), shown_lbl, true, r) {
+                if opt_apply_click(i, mut cfg, shift_down) {
+                    relocalize = true
+                }
+                changed = true
+            }
+            if marrow.Ui.hit_test(r) {
+                if i == 17u64 {
+                    tip_title = lbl.opt_update_checker.clone()
+                    tip_body = lbl.update_offline_note.clone()
+                } else if shown_lbl != raw_lbl {
+                    tip_title = raw_lbl
+                    tip_body = ""
+                }
+            }
+        }
+        i += 1u64
+    }
+    marrow.Ui.pop_clip()
+
+    let foot_btn_w: f32 = min_f32(150.0f32, px((vw - 24.0f32) * 0.5f32))
+    let foot_y: f32 = vh - 27.0f32
+    let reset_r: marrow.Rect = marrow.rect(px(vw * 0.5f32 - foot_btn_w - 4.0f32), foot_y, foot_btn_w, 20.0f32)
+    let done_r: marrow.Rect = marrow.rect(px(vw * 0.5f32 + 4.0f32), foot_y, foot_btn_w, 20.0f32)
+
+    if kit_vanilla.mc_button_sdk(th, UI_ID_OPT_RESET, lbl.reset_defaults, true, reset_r) {
+        let prev_tn: bool = cfg.translate_names
+        let prev_td: bool = cfg.translate_descriptions
+        config_reset_ui_options(mut cfg)
+        changed = true
+        if cfg.translate_names != prev_tn || cfg.translate_descriptions != prev_td {
+            relocalize = true
+        }
+    }
+    let close_requested: bool = kit_vanilla.mc_button_sdk(th, UI_ID_OPT_DONE, lbl.done, true, done_r)
+
+    if !tip_title.is_empty() {
+        if tip_body.is_empty() {
+            let empty_lines: [str; 0] = []
+            kit_vanilla.mc_tooltip_sdk("modmenu.opt.tip", tip_title, empty_lines)
+        } else {
+            let wrapped: Vec<str> = wrap_text_lines(tip_body, min_f32(260.0f32, vw - 24.0f32), false)
+            kit_vanilla.mc_tooltip_sdk("modmenu.opt.tip", tip_title, wrapped.view_of())
+        }
+    }
+
+    OptionsScreenResult { changed, relocalize, close_requested }
+}

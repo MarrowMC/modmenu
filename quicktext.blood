@@ -1,0 +1,190 @@
+namespace modmenu
+
+// Bounded, non-recursive QuickText formatter for mod descriptions, matching
+// upstream `TextPlaceholderApiCompat` safe styling tags without executing
+// commands, click actions, or arbitrary placeholders.
+
+/// Maximum input bytes processed by `quicktext_to_rich` and `strip_formatting`.
+pub const MAX_QUICKTEXT_BYTES: u64 = 16384u64
+priv const MAX_TAG_BYTES: u64 = 32u64
+
+@budget(max_heap_allocs: 0)
+priv fn tag_eq(raw: [u8], lo: u64, hi: u64, lower: str) -> bool {
+    let tb: [u8] = lower
+    if hi < lo || hi - lo != tb.len() {
+        return false
+    }
+    let i: u64 = 0u64
+    while i < tb.len() {
+        if ascii_lower_byte(raw[lo + i]) != tb[i] {
+            return false
+        }
+        i += 1u64
+    }
+    true
+}
+
+// Returns the Minecraft section-code ASCII byte for a known QuickText tag, or 0 if unknown.
+@budget(max_heap_allocs: 0)
+priv fn quicktext_open_code(raw: [u8], lo: u64, hi: u64) -> u8 {
+    if tag_eq(raw, lo, hi, "black") { '0' }
+    else if tag_eq(raw, lo, hi, "dark_blue") { '1' }
+    else if tag_eq(raw, lo, hi, "dark_green") { '2' }
+    else if tag_eq(raw, lo, hi, "dark_aqua") { '3' }
+    else if tag_eq(raw, lo, hi, "dark_red") { '4' }
+    else if tag_eq(raw, lo, hi, "dark_purple") { '5' }
+    else if tag_eq(raw, lo, hi, "gold") { '6' }
+    else if tag_eq(raw, lo, hi, "gray") || tag_eq(raw, lo, hi, "grey") { '7' }
+    else if tag_eq(raw, lo, hi, "dark_gray") || tag_eq(raw, lo, hi, "dark_grey") { '8' }
+    else if tag_eq(raw, lo, hi, "blue") { '9' }
+    else if tag_eq(raw, lo, hi, "green") { 'a' }
+    else if tag_eq(raw, lo, hi, "aqua") { 'b' }
+    else if tag_eq(raw, lo, hi, "red") { 'c' }
+    else if tag_eq(raw, lo, hi, "light_purple") { 'd' }
+    else if tag_eq(raw, lo, hi, "yellow") { 'e' }
+    else if tag_eq(raw, lo, hi, "white") { 'f' }
+    else if tag_eq(raw, lo, hi, "bold") || tag_eq(raw, lo, hi, "b") { 'l' }
+    else if tag_eq(raw, lo, hi, "strikethrough") || tag_eq(raw, lo, hi, "st") { 'm' }
+    else if tag_eq(raw, lo, hi, "underline") || tag_eq(raw, lo, hi, "underlined") || tag_eq(raw, lo, hi, "u") { 'n' }
+    else if tag_eq(raw, lo, hi, "italic") || tag_eq(raw, lo, hi, "i") || tag_eq(raw, lo, hi, "em") { 'o' }
+    else if tag_eq(raw, lo, hi, "reset") || tag_eq(raw, lo, hi, "r") { 'r' }
+    else { 0u8 }
+}
+
+@budget(max_heap_allocs: 0)
+priv fn is_known_close_tag(raw: [u8], lo: u64, hi: u64) -> bool {
+    if hi <= lo || raw[lo] != '/' {
+        return false
+    }
+    if hi == lo + 1u64 {
+        return true
+    }
+    quicktext_open_code(raw, lo + 1u64, hi) != 0u8 || tag_eq(raw, lo + 1u64, hi, "color") || tag_eq(raw, lo + 1u64, hi, "c")
+}
+
+@budget(max_heap_allocs: 0)
+priv fn is_color_prefix_code(raw: [u8], lo: u64, hi: u64) -> u8 {
+    if hi - lo > 6u64 && tag_eq(raw, lo, lo + 6u64, "color:") {
+        return quicktext_open_code(raw, lo + 6u64, hi)
+    }
+    if hi - lo > 2u64 && tag_eq(raw, lo, lo + 2u64, "c:") {
+        return quicktext_open_code(raw, lo + 2u64, hi)
+    }
+    0u8
+}
+
+priv fn push_section_code(mut out: std.bytes.Bytes, code: u8) {
+    // UTF-8 for U+00A7 (section sign).
+    out.push_byte(0xC2u8)
+    out.push_byte(0xA7u8)
+    out.push_byte(code)
+}
+
+@budget(max_heap_allocs: 0)
+priv fn find_tag_close(raw: [u8], start: u64, lim: u64) -> u64 {
+    let j: u64 = start + 1u64
+    let max_j: u64 = if start + 1u64 + MAX_TAG_BYTES < lim { start + 1u64 + MAX_TAG_BYTES } else { lim }
+    while j < max_j {
+        let c: u8 = raw[j]
+        if c == '>' {
+            return j
+        }
+        if c == '<' || c == '\n' || c == '\r' || c == ' ' {
+            return 0u64
+        }
+        j += 1u64
+    }
+    0u64
+}
+
+/// Converts safe QuickText styling tags (named colors, `<b>`, `<i>`, `<u>`, `<st>`, `<reset>`,
+/// `<br>`/`<newline>`, and `\<` escapes) into Marrow `GLYPH_FLAG_RICH` section-coded text.
+/// Unknown tags are kept verbatim so literal text such as `<id>` is never lost.
+pub fn quicktext_to_rich(input: str) -> str {
+    let lim: u64 = input.floor_char_boundary(if input.len() > MAX_QUICKTEXT_BYTES { MAX_QUICKTEXT_BYTES } else { input.len() })
+    let raw: [u8] = input
+    let out: std.bytes.Bytes = std.bytes.Bytes.with_capacity(lim)
+    let i: u64 = 0u64
+    while i < lim {
+        let c: u8 = raw[i]
+        if c == '\\' && i + 1u64 < lim && (raw[i + 1u64] == '<' || raw[i + 1u64] == '\\') {
+            out.push_byte(raw[i + 1u64])
+            i += 2u64
+            continue
+        }
+        if c == '<' {
+            let close: u64 = find_tag_close(raw, i, lim)
+            if close > i + 1u64 {
+                let lo: u64 = i + 1u64
+                if tag_eq(raw, lo, close, "br") || tag_eq(raw, lo, close, "newline") {
+                    out.push_byte('\n')
+                    i = close + 1u64
+                    continue
+                }
+                let code: u8 = quicktext_open_code(raw, lo, close)
+                if code != 0u8 {
+                    push_section_code(mut out, code)
+                    i = close + 1u64
+                    continue
+                }
+                let ccode: u8 = is_color_prefix_code(raw, lo, close)
+                if ccode != 0u8 {
+                    push_section_code(mut out, ccode)
+                    i = close + 1u64
+                    continue
+                }
+                if is_known_close_tag(raw, lo, close) {
+                    push_section_code(mut out, 'r')
+                    i = close + 1u64
+                    continue
+                }
+            }
+        }
+        out.push_byte(c)
+        i += 1u64
+    }
+    try { out.to_str()? } catch { std.Malformed { .. } => "" }
+}
+
+/// Strips recognized QuickText tags and Minecraft section-sign formatting codes
+/// for plain-text mod list summaries (matching upstream `Mod.getSummary()`).
+pub fn strip_formatting(input: str) -> str {
+    let lim: u64 = input.floor_char_boundary(if input.len() > MAX_QUICKTEXT_BYTES { MAX_QUICKTEXT_BYTES } else { input.len() })
+    let raw: [u8] = input
+    let out: std.bytes.Bytes = std.bytes.Bytes.with_capacity(lim)
+    let i: u64 = 0u64
+    while i < lim {
+        let c: u8 = raw[i]
+        if c == '\\' && i + 1u64 < lim && (raw[i + 1u64] == '<' || raw[i + 1u64] == '\\') {
+            out.push_byte(raw[i + 1u64])
+            i += 2u64
+            continue
+        }
+        // Skip U+00A7 + 1 ASCII formatting code.
+        if c == 0xC2u8 && i + 2u64 < lim && raw[i + 1u64] == 0xA7u8 && raw[i + 2u64] < 0x80u8 {
+            i += 3u64
+            continue
+        }
+        if c == '<' {
+            let close: u64 = find_tag_close(raw, i, lim)
+            if close > i + 1u64 {
+                let lo: u64 = i + 1u64
+                if tag_eq(raw, lo, close, "br") || tag_eq(raw, lo, close, "newline") {
+                    out.push_byte(' ')
+                    i = close + 1u64
+                    continue
+                }
+                if quicktext_open_code(raw, lo, close) != 0u8
+                    || is_color_prefix_code(raw, lo, close) != 0u8
+                    || is_known_close_tag(raw, lo, close)
+                {
+                    i = close + 1u64
+                    continue
+                }
+            }
+        }
+        out.push_byte(c)
+        i += 1u64
+    }
+    try { out.to_str()? } catch { std.Malformed { .. } => "" }
+}

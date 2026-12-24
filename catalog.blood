@@ -1,0 +1,704 @@
+namespace modmenu
+
+// Live Marrow runtime mod discovery (strictly honest; zero hardcoded fake mod
+// lists) plus the bounded, fail-closed `MMET` v1 binary catalog codec ready for
+// Marrow core `GAP-MM-01`.
+
+/// Upper bound of Marrow runtime slots scanned via `marrow.Core.mod_meta`.
+pub const MAX_RUNTIME_SLOTS: u32 = 256u32
+/// Mod Menu's own version string matching `marrow.blood`.
+pub const SELF_VERSION: str = "0.0.1"
+/// Mod Menu's own declared capability mask (`Input | Hud | Assets | Save`, `manifest.CAP_*`).
+pub const SELF_CAPS_MASK: u64 = (1u64 << 3u64) | (1u64 << 4u64) | (1u64 << 5u64) | (1u64 << 12u64)
+/// Corresponding `abi_vtable.SVC_*` mask returned in `ModInfo.caps_mask` on SDK 0.3.6 (see `GAP-MM-01`).
+pub const SELF_SVC_MASK: u64 = (1u64 << 0u64) | (1u64 << 1u64) | (1u64 << 2u64) | (1u64 << 5u64) | (1u64 << 9u64) | (1u64 << 10u64)
+/// Mod Menu's own declared hook mask (`Init | Shutdown | ClientTick | Hud2d | Input | ConfigReload | ClientCommand`).
+pub const SELF_HOOKS_MASK: u64 = (1u64 << 0u64)
+    | (1u64 << 1u64)
+    | (1u64 << 2u64)
+    | (1u64 << 6u64)
+    | (1u64 << 8u64)
+    | (1u64 << 38u64)
+    | (1u64 << 45u64)
+
+/// Little-endian FourCC magic for `MMET` v1 (`"MMET"`).
+pub const MMET_MAGIC: u32 = 0x5445_4D4Du32
+/// Supported `MMET` binary format version.
+pub const MMET_VERSION: u16 = 1u16
+/// Maximum total `MMET` payload accepted by `decode_mmet_v1` (4 MiB).
+pub const MMET_MAX_BYTES: u64 = 4_194_304u64
+/// Maximum single string field length in `MMET` v1 (16 KiB).
+pub const MMET_MAX_STR_BYTES: u64 = 16384u64
+/// Maximum list count per repeated field in one `MMET` v1 record.
+pub const MMET_MAX_LIST_LEN: u32 = 256u32
+
+/// `MMET` v1 record flag: `enabled`.
+pub const MMET_FLAG_ENABLED: u32 = 1u32 << 0u32
+/// `MMET` v1 record flag: `quarantined`.
+pub const MMET_FLAG_QUARANTINED: u32 = 1u32 << 1u32
+/// `MMET` v1 record flag: `has_config_screen`.
+pub const MMET_FLAG_HAS_CONFIG: u32 = 1u32 << 2u32
+/// `MMET` v1 record flag: `allows_update_checks`.
+pub const MMET_FLAG_ALLOW_UPDATES: u32 = 1u32 << 3u32
+/// `MMET` v1 record flag: `is_real`.
+pub const MMET_FLAG_IS_REAL: u32 = 1u32 << 4u32
+
+/// Errors returned when decoding a malformed `MMET` v1 payload.
+@derive(Copy, Eq)
+pub enum MmetError {
+    /// Leading 4 bytes are not `"MMET"`.
+    BadMagic
+    /// Unsupported format version.
+    BadVersion
+    /// Payload ended before a declared field finished.
+    Truncated
+    /// Payload exceeded a size, count, or string limit.
+    LimitExceeded
+    /// String field contained invalid UTF-8.
+    InvalidUtf8
+    /// Enum tag (side/kind/origin/channel) was out of range.
+    InvalidEnum
+    /// Unexpected trailing bytes after the final record.
+    TrailingBytes
+}
+
+/// Probes a VFS PNG icon path via `marrow.Assets.read_asset` (24-byte `IHDR` only),
+/// verifying it is a valid square PNG up to `MAX_ICON_DIM`. Returns `(sprite_key, dim)`.
+pub fn probe_square_icon(path: str) -> (u64, u32) needs { marrow.Assets } {
+    if path.is_empty() {
+        return (0u64, 0u32)
+    }
+    let key: u64 = prim.id_hash_full(path)
+    let hdr: [u8; 24] = [0u8; 24]
+    let total: i64 = marrow.Assets.read_asset(key, mut hdr)
+    if total >= 24i64 {
+        if parse_png_ihdr(hdr) is .Some(ihdr) {
+            if is_valid_square_icon(ihdr) {
+                return (key, ihdr.width)
+            }
+            return (0u64, 0u32)
+        }
+        return (0u64, 0u32)
+    }
+    // Also try `<ns>:<rest>` alias when `path` starts with `assets/`.
+    if path.starts_with("assets/") {
+        let rest: str = path[7u64..path.len()].clone()
+        let slash: Option<u64> = try { .Some(rest.find("/")?) } catch { std.NotFound { .. } => .None }
+        if slash is .Some(pos) {
+            if pos > 0u64 && pos + 1u64 < rest.len() {
+                let ns: str = rest[0u64..pos].clone()
+                let tail: str = rest[(pos + 1u64)..rest.len()].clone()
+                let alt_key: u64 = prim.id_hash_full("$ns:$tail")
+                let alt_total: i64 = marrow.Assets.read_asset(alt_key, mut hdr)
+                if alt_total >= 24i64 {
+                    if parse_png_ihdr(hdr) is .Some(ihdr) {
+                        if is_valid_square_icon(ihdr) {
+                            return (alt_key, ihdr.width)
+                        }
+                    }
+                }
+            }
+        }
+    }
+    (0u64, 0u32)
+}
+
+/// Resolves and validates `m`'s icon sprite key against the mounted `.clot` VFS.
+pub fn resolve_mod_icon(mut m: ModRecord) needs { marrow.Assets } {
+    if !m.icon_path.is_empty() {
+        let (k, d): (u64, u32) = probe_square_icon(m.icon_path)
+        if k != 0u64 {
+            m.icon_key = k
+            m.icon_dim = d
+            return
+        }
+    }
+    let default_path: str = "assets/${m.id}/icon.png"
+    let (dk, dd): (u64, u32) = probe_square_icon(default_path)
+    if dk != 0u64 {
+        m.icon_path = move default_path
+        m.icon_key = dk
+        m.icon_dim = dd
+        return
+    }
+    let ni: u64 = 0u64
+    while ni < m.namespaces.len() {
+        let np: str = "assets/${m.namespaces[ni]}/icon.png"
+        let (nk, nd): (u64, u32) = probe_square_icon(np)
+        if nk != 0u64 {
+            m.icon_path = move np
+            m.icon_key = nk
+            m.icon_dim = nd
+            return
+        }
+        ni += 1u64
+    }
+    let fb: str = if !m.is_real {
+        "assets/modmenu/unknown_parent.png"
+    } else {
+        "assets/modmenu/unknown_icon.png"
+    }
+    let (fk, fd): (u64, u32) = probe_square_icon(fb)
+    m.icon_path = fb
+    m.icon_key = fk
+    m.icon_dim = fd
+}
+
+@budget(max_heap_allocs: 0)
+priv fn is_populated_slot(info: marrow.ModInfo) -> bool {
+    info.enabled
+        || info.caps_mask != 0u64
+        || info.hooks_mask != 0u64
+        || info.traps != 0u32
+        || info.last_us != 0u32
+}
+
+priv fn make_minecraft_record(mc_ver: str) -> ModRecord {
+    let m: ModRecord = mod_record_new("minecraft", "Minecraft", mc_ver)
+    m.description = "The base game."
+    m.side = .Both
+    m.kind = .Mod
+    m.origin = .Builtin
+    m.icon_path = "assets/modmenu/minecraft_icon.png"
+    m.website = "https://www.minecraft.net/"
+    m.issues = "https://aka.ms/snapshotbugs?ref=game"
+    m.licenses.push("Minecraft EULA")
+    m.authors.push("Mojang Studios")
+    m.namespaces.push("minecraft")
+    // Opening vanilla `OptionsScreen` from a `MarrowScreen` awaits `GAP-MM-02` / `GAP-MM-06`.
+    m.has_config_screen = false
+    m.allows_update_checks = false
+    m
+}
+
+priv fn make_marrow_record(marrow_ver: str) -> ModRecord {
+    let ver: str = if marrow_ver.is_empty() { "SDK v${marrow.SDK_VERSION}" } else { marrow_ver.clone() }
+    let m: ModRecord = mod_record_new("marrow", "Marrow", ver)
+    m.description = "Standalone native mod loader and runtime for Minecraft, written in Blood."
+    m.side = .Both
+    m.kind = .Library
+    m.origin = .Builtin
+    m.icon_path = "assets/modmenu/marrow_icon.png"
+    m.website = "https://marrowmc.com"
+    m.issues = "https://github.com/MarrowMC/marrow/issues"
+    m.source = "https://github.com/MarrowMC/marrow"
+    m.licenses.push("MIT")
+    m.authors.push("MarrowMC contributors")
+    let people: Vec<CreditPerson> = Vec.new<CreditPerson>()
+    people.push(CreditPerson { name: "MarrowMC contributors", email: "", homepage: "https://github.com/MarrowMC" })
+    m.credits.push(CreditGroup { role: "Author", people: move people })
+    m.namespaces.push("marrow")
+    m.allows_update_checks = true
+    m
+}
+
+priv fn make_java_record(java_ver: str, java_vendor: str, java_url: str, java_vm: str) -> ModRecord {
+    let name: str = if java_vm.is_empty() { "Java" } else { java_vm.clone() }
+    let m: ModRecord = mod_record_new("java", name, java_ver)
+    m.description = "The Java runtime environment."
+    m.side = .Both
+    m.kind = .Library
+    m.origin = .Builtin
+    m.icon_path = "assets/modmenu/java_icon.png"
+    if !java_vendor.is_empty() {
+        m.authors.push(java_vendor.clone())
+    }
+    if !java_url.is_empty() {
+        m.website = java_url.clone()
+    }
+    m.allows_update_checks = false
+    m
+}
+
+priv fn make_self_record(slot_info: Option<marrow.ModInfo>) -> ModRecord {
+    let m: ModRecord = mod_record_new(MOD_ID, "Mod Menu", SELF_VERSION)
+    m.description = "Adds a mod menu to view the list of mods you have installed. Unofficial Marrow port of TerraformersMC/ModMenu (v22.0.0-rc.3)."
+    m.side = .Client
+    m.kind = .Mod
+    m.origin = .Pack
+    m.caps_mask = SELF_CAPS_MASK
+    m.hooks_mask = SELF_HOOKS_MASK
+    if slot_info is .Some(info) {
+        m.slot = info.slot
+        // Keep declared `manifest.CAP_*` mask; SDK 0.3.6 `ModInfo.caps_mask` holds `SVC_*` bits (`GAP-MM-01`).
+        m.hooks_mask = info.hooks_mask
+        m.traps = info.traps
+        m.enabled = info.enabled
+        m.last_us = info.last_us
+    }
+    m.icon_path = "assets/modmenu/icon.png"
+    m.website = "https://github.com/MarrowMC/modmenu"
+    m.issues = "https://github.com/MarrowMC/modmenu/issues"
+    m.source = "https://github.com/MarrowMC/modmenu"
+    m.links.push(ModLink { key: "modmenu.modrinth", url: "https://modrinth.com/mod/modmenu" })
+    m.links.push(ModLink { key: "modmenu.discord", url: "https://discord.gg/jEGF5fb" })
+    m.licenses.push("MIT")
+    m.authors.push("MarrowMC")
+    m.authors.push("Prospector")
+    m.authors.push("haykam821")
+    m.authors.push("gniftygnome")
+    m.authors.push("TerraformersMC")
+
+    let authors_grp: Vec<CreditPerson> = Vec.new<CreditPerson>()
+    authors_grp.push(CreditPerson { name: "MarrowMC (unofficial port)", email: "", homepage: "https://github.com/MarrowMC/modmenu" })
+    authors_grp.push(CreditPerson { name: "Prospector (upstream)", email: "", homepage: "https://github.com/TerraformersMC/ModMenu" })
+    authors_grp.push(CreditPerson { name: "haykam821 (upstream)", email: "", homepage: "" })
+    authors_grp.push(CreditPerson { name: "gniftygnome (upstream)", email: "", homepage: "" })
+    authors_grp.push(CreditPerson { name: "TerraformersMC (upstream)", email: "", homepage: "https://github.com/TerraformersMC" })
+    m.credits.push(CreditGroup { role: "Author", people: move authors_grp })
+
+    let contrib_grp: Vec<CreditPerson> = Vec.new<CreditPerson>()
+    contrib_grp.push(CreditPerson { name: "Upstream Mod Menu contributors (see THIRD_PARTY_NOTICES.md)", email: "", homepage: "https://github.com/TerraformersMC/ModMenu" })
+    m.credits.push(CreditGroup { role: "Contributor", people: move contrib_grp })
+
+    m.namespaces.push(MOD_ID.clone())
+    m.has_config_screen = true
+    m.allows_update_checks = true
+    m
+}
+
+priv fn make_partial_slot_record(info: marrow.ModInfo) -> ModRecord {
+    let sid: str = "slot-${info.slot}"
+    let sname: str = "Loaded Mod (Slot ${info.slot})"
+    let m: ModRecord = mod_record_new(sid, sname, "")
+    let hcnt: u32 = popcount_u64(info.hooks_mask)
+    let ccnt: u32 = popcount_u64(info.caps_mask)
+    m.description = "Active Marrow runtime slot ${info.slot} (${ccnt} service bits, ${hcnt} hooks). Full manifest metadata (ID, name, version, authors, icon, links, and config-screen dispatch) awaits Marrow Core metadata API (GAP-MM-01)."
+    m.side = .Both
+    m.kind = .Mod
+    m.origin = if info.is_builtin { .Builtin } else { .Sideloaded }
+    m.slot = info.slot
+    m.is_partial_slot = true
+    m.enabled = info.enabled
+    m.traps = info.traps
+    m.last_us = info.last_us
+    m.caps_mask = info.caps_mask
+    m.hooks_mask = info.hooks_mask
+    m.allows_update_checks = false
+    m
+}
+
+/// Scans the live Marrow runtime (`Core.mc_code`, `Core.mod_meta`, `Core.cfg_get_str`)
+/// and builds an honest `ModCatalog` with zero fabricated third-party mod entries.
+pub fn build_live_catalog(cfg: Config) -> ModCatalog needs { marrow.Core, marrow.Assets } {
+    let mc_ver: str = decode_mc_code(marrow.Core.mc_code())
+    let marrow_ver: str = marrow.Core.cfg_get_str("marrow.version", "")
+    let java_ver: str = marrow.Core.cfg_get_str("java.version", "")
+    let java_vendor: str = marrow.Core.cfg_get_str("java.vendor", "")
+    let java_url: str = marrow.Core.cfg_get_str("java.vendor.url", "")
+    let java_vm: str = marrow.Core.cfg_get_str("java.vm.name", "")
+
+    let populated: Vec<marrow.ModInfo> = Vec.new<marrow.ModInfo>()
+    let self_matches: u32 = 0u32
+    let self_match_idx: u64 = 0u64
+    let s: u32 = 0u32
+    while s < MAX_RUNTIME_SLOTS {
+        let info: marrow.ModInfo = marrow.Core.mod_meta(s)
+        if is_populated_slot(info) {
+            if (info.caps_mask == SELF_CAPS_MASK || info.caps_mask == SELF_SVC_MASK) && info.hooks_mask == SELF_HOOKS_MASK {
+                self_matches += 1u32
+                self_match_idx = populated.len()
+            }
+            populated.push(info)
+        }
+        s += 1u32
+    }
+
+    // Only bind a runtime slot to `modmenu` when it uniquely matches our exact caps+hooks mask.
+    let self_slot: Option<marrow.ModInfo> = if self_matches == 1u32 {
+        .Some(populated[self_match_idx])
+    } else {
+        .None
+    }
+
+    let recs: Vec<ModRecord> = Vec.with_capacity<ModRecord>(populated.len() + 4u64)
+    recs.push(make_minecraft_record(mc_ver))
+    recs.push(make_marrow_record(marrow_ver))
+    recs.push(make_java_record(java_ver, java_vendor, java_url, java_vm))
+    recs.push(make_self_record(self_slot))
+
+    let pi: u64 = 0u64
+    while pi < populated.len() {
+        if !(self_matches == 1u32 && pi == self_match_idx) {
+            recs.push(make_partial_slot_record(populated[pi]))
+        }
+        pi += 1u64
+    }
+
+    let ri: u64 = 0u64
+    while ri < recs.len() {
+        resolve_mod_icon(mut recs[ri])
+        localize_mod_record(mut recs[ri], cfg)
+        ri += 1u64
+    }
+
+    catalog_from_records(move recs, cfg)
+}
+
+// ---------------------------------------------------------------------------
+// Bounded, fail-closed `MMET` v1 binary codec (matches `GAP-MM-01` proposal)
+// ---------------------------------------------------------------------------
+
+priv fn w_str(mut w: prim.ByteWriter, s: str) {
+    let raw: [u8] = s
+    w.push_u32_le(raw.len().to_u32())
+    w.push_bytes(raw)
+}
+
+priv fn w_str_list(mut w: prim.ByteWriter, xs: [str]) {
+    let n: u64 = if xs.len() > MMET_MAX_LIST_LEN.to_u64() { MMET_MAX_LIST_LEN.to_u64() } else { xs.len() }
+    w.push_u32_le(n.to_u32())
+    let i: u64 = 0u64
+    while i < n {
+        w_str(mut w, xs[i])
+        i += 1u64
+    }
+}
+
+priv fn w_dep_list(mut w: prim.ByteWriter, xs: [ModDep]) {
+    let n: u64 = if xs.len() > MMET_MAX_LIST_LEN.to_u64() { MMET_MAX_LIST_LEN.to_u64() } else { xs.len() }
+    w.push_u32_le(n.to_u32())
+    let i: u64 = 0u64
+    while i < n {
+        w_str(mut w, xs[i].id)
+        w_str(mut w, xs[i].req)
+        i += 1u64
+    }
+}
+
+priv fn side_byte(s: ModSide) -> u8 {
+    match s { .Client => 0u8, .Server => 1u8, .Both => 2u8 }
+}
+
+priv fn kind_byte(k: ModKind) -> u8 {
+    match k { .Mod => 0u8, .Library => 1u8, .Kit => 2u8, .Pack => 3u8 }
+}
+
+priv fn origin_byte(o: ModOrigin) -> u8 {
+    match o { .Builtin => 0u8, .Pack => 1u8, .Sideloaded => 2u8, .VirtualParent => 3u8 }
+}
+
+/// Encodes `records` into the canonical little-endian `MMET` v1 binary format.
+pub fn encode_mmet_v1(records: [ModRecord]) -> Vec<u8> {
+    let n: u64 = if records.len() > MAX_CATALOG_MODS { MAX_CATALOG_MODS } else { records.len() }
+    let w: prim.ByteWriter = prim.ByteWriter.with_capacity(16u64 + n * 128u64)
+    w.push_u32_le(MMET_MAGIC)
+    w.push_u16_le(MMET_VERSION)
+    w.push_u16_le(0u16)
+    w.push_u32_le(n.to_u32())
+    let i: u64 = 0u64
+    while i < n {
+        let m: view ModRecord = records[i]
+        let flags: u32 = 0u32
+        if m.enabled { flags = flags | MMET_FLAG_ENABLED }
+        if m.quarantined { flags = flags | MMET_FLAG_QUARANTINED }
+        if m.has_config_screen { flags = flags | MMET_FLAG_HAS_CONFIG }
+        if m.allows_update_checks { flags = flags | MMET_FLAG_ALLOW_UPDATES }
+        if m.is_real { flags = flags | MMET_FLAG_IS_REAL }
+        w.push_u32_le(m.slot)
+        w.push_u8(side_byte(m.side))
+        w.push_u8(kind_byte(m.kind))
+        w.push_u8(origin_byte(m.origin))
+        w.push_u8(0u8)
+        w.push_u32_le(flags)
+        w.push_u32_le(m.badges_mask)
+        w.push_u32_le(m.traps)
+        w.push_u32_le(m.last_us)
+        w.push_u64_le(m.caps_mask)
+        w.push_u64_le(m.hooks_mask)
+        w_str(mut w, m.id)
+        w_str(mut w, m.name)
+        w_str(mut w, m.version)
+        w_str(mut w, m.description)
+        w_str(mut w, m.parent_id)
+        w_str(mut w, m.icon_path)
+        w_str(mut w, m.website)
+        w_str(mut w, m.issues)
+        w_str(mut w, m.source)
+        w_str(mut w, m.trap_reason)
+        w_str(mut w, m.config_provider_id)
+        w_str_list(mut w, m.licenses.view_of())
+        w_str_list(mut w, m.authors.view_of())
+        w_str_list(mut w, m.provides.view_of())
+        w_str_list(mut w, m.namespaces.view_of())
+        w_dep_list(mut w, m.deps.view_of())
+        w_dep_list(mut w, m.optional_deps.view_of())
+        w_dep_list(mut w, m.breaks.view_of())
+        let ln: u64 = if m.links.len() > MMET_MAX_LIST_LEN.to_u64() { MMET_MAX_LIST_LEN.to_u64() } else { m.links.len() }
+        w.push_u32_le(ln.to_u32())
+        let li: u64 = 0u64
+        while li < ln {
+            w_str(mut w, m.links[li].key)
+            w_str(mut w, m.links[li].url)
+            li += 1u64
+        }
+        let cn: u64 = if m.credits.len() > MMET_MAX_LIST_LEN.to_u64() { MMET_MAX_LIST_LEN.to_u64() } else { m.credits.len() }
+        w.push_u32_le(cn.to_u32())
+        let ci: u64 = 0u64
+        while ci < cn {
+            w_str(mut w, m.credits[ci].role)
+            let pn: u64 = if m.credits[ci].people.len() > MMET_MAX_LIST_LEN.to_u64() { MMET_MAX_LIST_LEN.to_u64() } else { m.credits[ci].people.len() }
+            w.push_u32_le(pn.to_u32())
+            let pi: u64 = 0u64
+            while pi < pn {
+                w_str(mut w, m.credits[ci].people[pi].name)
+                w_str(mut w, m.credits[ci].people[pi].email)
+                w_str(mut w, m.credits[ci].people[pi].homepage)
+                pi += 1u64
+            }
+            ci += 1u64
+        }
+        match m.dummy_parent {
+            .None => w.push_u8(0u8),
+            .Some(dp) => {
+                w.push_u8(1u8)
+                w_str(mut w, dp.id)
+                w_str(mut w, dp.name)
+                w_str(mut w, dp.description)
+                w_str(mut w, dp.icon_path)
+                w.push_u32_le(dp.badges_mask)
+            },
+        }
+        i += 1u64
+    }
+    w.into_vec()
+}
+
+priv fn r_str(mut r: prim.ByteReader) -> Result<str, MmetError> {
+    let .Some(len_u32) = r.read_u32_le() else { return .Err(.Truncated) }
+    let len: u64 = len_u32.to_u64()
+    if len > MMET_MAX_STR_BYTES {
+        return .Err(.LimitExceeded)
+    }
+    if r.remaining() < len {
+        return .Err(.Truncated)
+    }
+    let buf: Vec<u8> = Vec.with_capacity<u8>(len)
+    let i: u64 = 0u64
+    while i < len {
+        let .Some(b) = r.read_u8() else { return .Err(.Truncated) }
+        buf.push(b)
+        i += 1u64
+    }
+    try {
+        .Ok(std.text.from_utf8(buf)?)
+    } catch {
+        std.Malformed { .. } => .Err(.InvalidUtf8),
+    }
+}
+
+priv fn r_str_list_exact(mut r: prim.ByteReader) -> Result<Vec<str>, MmetError> {
+    let .Some(cnt) = r.read_u32_le() else { return .Err(.Truncated) }
+    if cnt > MMET_MAX_LIST_LEN {
+        return .Err(.LimitExceeded)
+    }
+    if r.remaining() < cnt.to_u64() * 4u64 {
+        return .Err(.Truncated)
+    }
+    let out: Vec<str> = Vec.with_capacity<str>(cnt.to_u64())
+    let i: u32 = 0u32
+    while i < cnt {
+        match r_str(mut r) {
+            .Ok(s) => out.push(move s),
+            .Err(e) => return .Err(e),
+        }
+        i += 1u32
+    }
+    .Ok(move out)
+}
+
+priv fn r_dep_list(mut r: prim.ByteReader) -> Result<Vec<ModDep>, MmetError> {
+    let .Some(cnt) = r.read_u32_le() else { return .Err(.Truncated) }
+    if cnt > MMET_MAX_LIST_LEN {
+        return .Err(.LimitExceeded)
+    }
+    if r.remaining() < cnt.to_u64() * 8u64 {
+        return .Err(.Truncated)
+    }
+    let out: Vec<ModDep> = Vec.with_capacity<ModDep>(cnt.to_u64())
+    let i: u32 = 0u32
+    while i < cnt {
+        let id: str = match r_str(mut r) { .Ok(v) => v, .Err(e) => return .Err(e) }
+        let req: str = match r_str(mut r) { .Ok(v) => v, .Err(e) => return .Err(e) }
+        out.push(ModDep { id: move id, req: move req })
+        i += 1u32
+    }
+    .Ok(move out)
+}
+
+/// Decodes and strictly validates an `MMET` v1 binary payload (fail-closed, bounded allocations).
+pub fn decode_mmet_v1(raw: [u8]) -> Result<Vec<ModRecord>, MmetError> {
+    if raw.len() > MMET_MAX_BYTES {
+        return .Err(.LimitExceeded)
+    }
+    if raw.len() < 12u64 {
+        return .Err(.Truncated)
+    }
+    let r: prim.ByteReader = prim.ByteReader.new(raw)
+    let .Some(magic) = r.read_u32_le() else { return .Err(.Truncated) }
+    if magic != MMET_MAGIC {
+        return .Err(.BadMagic)
+    }
+    let .Some(ver) = r.read_u16_le() else { return .Err(.Truncated) }
+    if ver != MMET_VERSION {
+        return .Err(.BadVersion)
+    }
+    let .Some(_reserved) = r.read_u16_le() else { return .Err(.Truncated) }
+    let .Some(count) = r.read_u32_le() else { return .Err(.Truncated) }
+    if count.to_u64() > MAX_CATALOG_MODS {
+        return .Err(.LimitExceeded)
+    }
+    // Minimum fixed + empty-string-length bytes per record is 40 + 20*4 + 1 = 121.
+    if r.remaining() < count.to_u64() * 121u64 {
+        return .Err(.Truncated)
+    }
+    let out: Vec<ModRecord> = Vec.with_capacity<ModRecord>(count.to_u64())
+    let i: u32 = 0u32
+    while i < count {
+        let .Some(slot) = r.read_u32_le() else { return .Err(.Truncated) }
+        let .Some(sb) = r.read_u8() else { return .Err(.Truncated) }
+        let .Some(kb) = r.read_u8() else { return .Err(.Truncated) }
+        let .Some(ob) = r.read_u8() else { return .Err(.Truncated) }
+        let .Some(_pad) = r.read_u8() else { return .Err(.Truncated) }
+        let side: ModSide = match sb {
+            0u8 => .Client,
+            1u8 => .Server,
+            2u8 => .Both,
+            _ => return .Err(.InvalidEnum),
+        }
+        let kind: ModKind = match kb {
+            0u8 => .Mod,
+            1u8 => .Library,
+            2u8 => .Kit,
+            3u8 => .Pack,
+            _ => return .Err(.InvalidEnum),
+        }
+        let origin: ModOrigin = match ob {
+            0u8 => .Builtin,
+            1u8 => .Pack,
+            2u8 => .Sideloaded,
+            3u8 => .VirtualParent,
+            _ => return .Err(.InvalidEnum),
+        }
+        let .Some(flags) = r.read_u32_le() else { return .Err(.Truncated) }
+        let .Some(badges_mask) = r.read_u32_le() else { return .Err(.Truncated) }
+        let .Some(traps) = r.read_u32_le() else { return .Err(.Truncated) }
+        let .Some(last_us) = r.read_u32_le() else { return .Err(.Truncated) }
+        let .Some(caps_mask) = r.read_u64_le() else { return .Err(.Truncated) }
+        let .Some(hooks_mask) = r.read_u64_le() else { return .Err(.Truncated) }
+
+        let id: str = match r_str(mut r) { .Ok(v) => v, .Err(e) => return .Err(e) }
+        let name: str = match r_str(mut r) { .Ok(v) => v, .Err(e) => return .Err(e) }
+        let version: str = match r_str(mut r) { .Ok(v) => v, .Err(e) => return .Err(e) }
+        let description: str = match r_str(mut r) { .Ok(v) => v, .Err(e) => return .Err(e) }
+        let parent_id: str = match r_str(mut r) { .Ok(v) => v, .Err(e) => return .Err(e) }
+        let icon_path: str = match r_str(mut r) { .Ok(v) => v, .Err(e) => return .Err(e) }
+        let website: str = match r_str(mut r) { .Ok(v) => v, .Err(e) => return .Err(e) }
+        let issues: str = match r_str(mut r) { .Ok(v) => v, .Err(e) => return .Err(e) }
+        let source: str = match r_str(mut r) { .Ok(v) => v, .Err(e) => return .Err(e) }
+        let trap_reason: str = match r_str(mut r) { .Ok(v) => v, .Err(e) => return .Err(e) }
+        let cfg_prov: str = match r_str(mut r) { .Ok(v) => v, .Err(e) => return .Err(e) }
+
+        let licenses: Vec<str> = match r_str_list_exact(mut r) { .Ok(v) => v, .Err(e) => return .Err(e) }
+        let authors: Vec<str> = match r_str_list_exact(mut r) { .Ok(v) => v, .Err(e) => return .Err(e) }
+        let provides: Vec<str> = match r_str_list_exact(mut r) { .Ok(v) => v, .Err(e) => return .Err(e) }
+        let namespaces: Vec<str> = match r_str_list_exact(mut r) { .Ok(v) => v, .Err(e) => return .Err(e) }
+        let deps: Vec<ModDep> = match r_dep_list(mut r) { .Ok(v) => v, .Err(e) => return .Err(e) }
+        let opt_deps: Vec<ModDep> = match r_dep_list(mut r) { .Ok(v) => v, .Err(e) => return .Err(e) }
+        let breaks: Vec<ModDep> = match r_dep_list(mut r) { .Ok(v) => v, .Err(e) => return .Err(e) }
+
+        let .Some(lcnt) = r.read_u32_le() else { return .Err(.Truncated) }
+        if lcnt > MMET_MAX_LIST_LEN { return .Err(.LimitExceeded) }
+        if r.remaining() < lcnt.to_u64() * 8u64 { return .Err(.Truncated) }
+        let links: Vec<ModLink> = Vec.with_capacity<ModLink>(lcnt.to_u64())
+        let li: u32 = 0u32
+        while li < lcnt {
+            let lk: str = match r_str(mut r) { .Ok(v) => v, .Err(e) => return .Err(e) }
+            let lu: str = match r_str(mut r) { .Ok(v) => v, .Err(e) => return .Err(e) }
+            links.push(ModLink { key: move lk, url: move lu })
+            li += 1u32
+        }
+
+        let .Some(ccnt) = r.read_u32_le() else { return .Err(.Truncated) }
+        if ccnt > MMET_MAX_LIST_LEN { return .Err(.LimitExceeded) }
+        let credits: Vec<CreditGroup> = Vec.new<CreditGroup>()
+        let ci: u32 = 0u32
+        while ci < ccnt {
+            let role: str = match r_str(mut r) { .Ok(v) => v, .Err(e) => return .Err(e) }
+            let .Some(pcnt) = r.read_u32_le() else { return .Err(.Truncated) }
+            if pcnt > MMET_MAX_LIST_LEN { return .Err(.LimitExceeded) }
+            if r.remaining() < pcnt.to_u64() * 12u64 { return .Err(.Truncated) }
+            let people: Vec<CreditPerson> = Vec.with_capacity<CreditPerson>(pcnt.to_u64())
+            let pi: u32 = 0u32
+            while pi < pcnt {
+                let pn: str = match r_str(mut r) { .Ok(v) => v, .Err(e) => return .Err(e) }
+                let pe: str = match r_str(mut r) { .Ok(v) => v, .Err(e) => return .Err(e) }
+                let ph: str = match r_str(mut r) { .Ok(v) => v, .Err(e) => return .Err(e) }
+                people.push(CreditPerson { name: move pn, email: move pe, homepage: move ph })
+                pi += 1u32
+            }
+            credits.push(CreditGroup { role: move role, people: move people })
+            ci += 1u32
+        }
+
+        let .Some(has_dp) = r.read_u8() else { return .Err(.Truncated) }
+        let dummy_parent: Option<DummyParent> = if has_dp == 0u8 {
+            .None
+        } else if has_dp == 1u8 {
+            let dp_id: str = match r_str(mut r) { .Ok(v) => v, .Err(e) => return .Err(e) }
+            let dp_name: str = match r_str(mut r) { .Ok(v) => v, .Err(e) => return .Err(e) }
+            let dp_desc: str = match r_str(mut r) { .Ok(v) => v, .Err(e) => return .Err(e) }
+            let dp_icon: str = match r_str(mut r) { .Ok(v) => v, .Err(e) => return .Err(e) }
+            let .Some(dp_badges) = r.read_u32_le() else { return .Err(.Truncated) }
+            .Some(DummyParent {
+                id: move dp_id
+                name: move dp_name
+                description: move dp_desc
+                icon_path: move dp_icon
+                badges_mask: dp_badges & BADGE_ALL_MASK
+            })
+        } else {
+            return .Err(.InvalidEnum)
+        }
+
+        let rec: ModRecord = mod_record_new(id, name, version)
+        rec.slot = slot
+        rec.side = side
+        rec.kind = kind
+        rec.origin = origin
+        rec.enabled = (flags & MMET_FLAG_ENABLED) != 0u32
+        rec.quarantined = (flags & MMET_FLAG_QUARANTINED) != 0u32
+        rec.has_config_screen = (flags & MMET_FLAG_HAS_CONFIG) != 0u32
+        rec.allows_update_checks = (flags & MMET_FLAG_ALLOW_UPDATES) != 0u32
+        rec.is_real = (flags & MMET_FLAG_IS_REAL) != 0u32
+        rec.badges_mask = badges_mask & BADGE_ALL_MASK
+        rec.traps = traps
+        rec.last_us = last_us
+        rec.caps_mask = caps_mask
+        rec.hooks_mask = hooks_mask
+        rec.description = move description
+        rec.parent_id = move parent_id
+        rec.icon_path = move icon_path
+        rec.website = move website
+        rec.issues = move issues
+        rec.source = move source
+        rec.trap_reason = move trap_reason
+        rec.config_provider_id = move cfg_prov
+        rec.licenses = move licenses
+        rec.authors = move authors
+        rec.provides = move provides
+        rec.namespaces = move namespaces
+        rec.deps = move deps
+        rec.optional_deps = move opt_deps
+        rec.breaks = move breaks
+        rec.links = move links
+        rec.credits = move credits
+        rec.dummy_parent = move dummy_parent
+        out.push(move rec)
+        i += 1u32
+    }
+    if r.remaining() != 0u64 {
+        return .Err(.TrailingBytes)
+    }
+    .Ok(move out)
+}
