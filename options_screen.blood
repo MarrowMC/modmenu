@@ -33,6 +33,8 @@ pub struct OptionsScreenResult {
     pub changed: bool
     /// `true` when `translate_names` or `translate_descriptions` changed.
     pub relocalize: bool
+    /// `true` when `update_checker` or `update_channel` changed.
+    pub refresh_updates: bool
     /// `true` when the player clicked `Done`.
     pub close_requested: bool
 }
@@ -148,15 +150,16 @@ priv fn opt_apply_click(idx: u64, mut cfg: Config, reverse: bool) -> bool {
 pub fn render_options_screen(
     mut cfg: Config,
     lbl: Labels,
+    overlays: PackOverlays,
     shift_down: bool,
 ) -> OptionsScreenResult needs { marrow.Ui } {
     let (raw_vw, raw_vh): (f32, f32) = marrow.Ui.viewport()
     if !std.f32.is_finite(raw_vw) || !std.f32.is_finite(raw_vh) || raw_vw < 160.0f32 || raw_vh < 120.0f32 {
-        return OptionsScreenResult { changed: false, relocalize: false, close_requested: false }
+        return OptionsScreenResult { changed: false, relocalize: false, refresh_updates: false, close_requested: false }
     }
     let vw: f32 = px(raw_vw)
     let vh: f32 = px(raw_vh)
-    let th: kit_vanilla.VanillaTheme = kit_vanilla.VanillaTheme.dark()
+    let th: kit_vanilla.VanillaTheme = theme_for_overlays(overlays)
 
     draw_menu_backdrop(vw, vh, OPT_HEADER_H, OPT_FOOTER_H)
     marrow.Ui.r#region(UI_ID_OPT_ROOT, marrow.rect(0.0f32, 0.0f32, vw, vh), true)
@@ -194,6 +197,8 @@ pub fn render_options_screen(
 
     let changed: bool = false
     let relocalize: bool = false
+    let refresh_updates: bool = false
+    let cursor: u8 = marrow.CURSOR_DEFAULT
     let tip_title: str = ""
     let tip_body: str = ""
 
@@ -210,12 +215,17 @@ pub fn render_options_screen(
             let raw_lbl: str = opt_label(i, cfg, lbl)
             let shown_lbl: str = trim_text_ellipsis(raw_lbl, col_w - 8.0f32)
             if kit_vanilla.mc_button_sdk(th, opt_id(i), shown_lbl, true, r) {
+                play_button_click()
                 if opt_apply_click(i, mut cfg, shift_down) {
                     relocalize = true
+                }
+                if i == 17u64 || i == 19u64 {
+                    refresh_updates = true
                 }
                 changed = true
             }
             if marrow.Ui.hit_test(r) {
+                cursor = marrow.CURSOR_POINTING_HAND
                 if i == 17u64 {
                     tip_title = lbl.opt_update_checker.clone()
                     tip_body = lbl.update_offline_note.clone()
@@ -235,25 +245,38 @@ pub fn render_options_screen(
     let done_r: marrow.Rect = marrow.rect(px(vw * 0.5f32 + 4.0f32), foot_y, foot_btn_w, 20.0f32)
 
     if kit_vanilla.mc_button_sdk(th, UI_ID_OPT_RESET, lbl.reset_defaults, true, reset_r) {
+        play_button_click()
         let prev_tn: bool = cfg.translate_names
         let prev_td: bool = cfg.translate_descriptions
+        let prev_uc: bool = cfg.update_checker
+        let prev_ch: UpdateChannel = cfg.update_channel
         config_reset_ui_options(mut cfg)
         changed = true
         if cfg.translate_names != prev_tn || cfg.translate_descriptions != prev_td {
             relocalize = true
         }
+        if cfg.update_checker != prev_uc || cfg.update_channel != prev_ch {
+            refresh_updates = true
+        }
     }
     let close_requested: bool = kit_vanilla.mc_button_sdk(th, UI_ID_OPT_DONE, lbl.done, true, done_r)
+    if close_requested {
+        play_button_click()
+    }
+    if marrow.Ui.hit_test(reset_r) || marrow.Ui.hit_test(done_r) {
+        cursor = marrow.CURSOR_POINTING_HAND
+    }
+    marrow.Ui.request_cursor(cursor)
 
     if !tip_title.is_empty() {
         if tip_body.is_empty() {
             let empty_lines: [str; 0] = []
-            kit_vanilla.mc_tooltip_sdk("modmenu.opt.tip", tip_title, empty_lines)
+            kit_vanilla.mc_tooltip_themed_sdk(th, "modmenu.opt.tip", tip_title, empty_lines)
         } else {
             let wrapped: Vec<str> = wrap_text_lines(tip_body, min_f32(260.0f32, vw - 24.0f32), false)
-            kit_vanilla.mc_tooltip_sdk("modmenu.opt.tip", tip_title, wrapped.view_of())
+            kit_vanilla.mc_tooltip_themed_sdk(th, "modmenu.opt.tip", tip_title, wrapped.view_of())
         }
     }
 
-    OptionsScreenResult { changed, relocalize, close_requested }
+    OptionsScreenResult { changed, relocalize, refresh_updates, close_requested }
 }

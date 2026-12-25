@@ -5,12 +5,31 @@ Mod {
     name: "Mod Menu (Unofficial Marrow Port)"
     version: "0.0.1"
     side: .Client
-    sdk: "^0.3.6"
+    sdk: "^0.3.7"
     mc: ["26.4.1"]
     license: "MIT"
-    authors: ["MarrowMC (unofficial port; original by Prospector, haykam821, gniftygnome, TerraformersMC)"]
+    description: "Adds a mod menu to view the list of mods you have installed. Unofficial Marrow port of TerraformersMC/ModMenu (v22.0.0-rc.3)."
+    icon: "assets/modmenu/icon.png"
+    homepage: "https://github.com/MarrowMC/modmenu"
+    issues: "https://github.com/MarrowMC/modmenu/issues"
     repo: "https://github.com/MarrowMC/modmenu"
+    authors: ["MarrowMC", "Prospector", "haykam821", "gniftygnome", "TerraformersMC"]
+    contributors: [
+        Credit { name: "MarrowMC (unofficial port)", role: "Author", homepage: "https://github.com/MarrowMC/modmenu" },
+        Credit { name: "Prospector (upstream)", role: "Author", homepage: "https://github.com/TerraformersMC/ModMenu" },
+        Credit { name: "haykam821 (upstream)", role: "Author" },
+        Credit { name: "gniftygnome (upstream)", role: "Author" },
+        Credit { name: "TerraformersMC (upstream)", role: "Author", homepage: "https://github.com/TerraformersMC" },
+        Credit { name: "Upstream Mod Menu contributors (see THIRD_PARTY_NOTICES.md)", role: "Contributor", homepage: "https://github.com/TerraformersMC/ModMenu" }
+    ]
+    links: [
+        Link { key: "modmenu.modrinth", url: "https://modrinth.com/mod/modmenu" },
+        Link { key: "modmenu.discord", url: "https://discord.gg/jEGF5fb" }
+    ]
+    has_config_screen: true
+    update_checker: true
+    namespaces: ["modmenu"]
     caps: [.Input, .Hud, .Assets, .Save]
-    hooks: [.Init, .Shutdown, .ClientTick, .Hud2d, .Input, .ConfigReload, .ClientCommand]
+    hooks: [.Init, .Shutdown, .ClientTick, .Hud2d, .Input, .ConfigReload, .ClientCommand, .ScreenLifecycle]
     deps: []
 }

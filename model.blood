@@ -208,8 +208,6 @@ pub struct ModRecord {
     pub slot: u32
     /// `true` for real loaded/builtin entries; `false` for virtual dummy parents.
     pub is_real: bool
-    /// `true` when this entry came from a bare `Core.mod_meta` slot without `MMET` strings.
-    pub is_partial_slot: bool
     /// `true` when dispatch is enabled in the runtime.
     pub enabled: bool
     /// `true` when quarantined by Marrow's trap firewall.
@@ -286,8 +284,6 @@ pub struct ModCatalog {
     pub children_of: Vec<Vec<u32>>
     /// Number of parent cycles broken while building the catalog.
     pub cycles_broken: u32
-    /// `true` when at least one loaded slot lacked rich `MMET` metadata.
-    pub has_partial_slots: bool
 }
 
 /// Kind of visible row rendered in `ModsScreen`'s left list.
@@ -469,7 +465,6 @@ pub fn mod_record_new(id: str, name: str, version: str) -> ModRecord {
         origin: .Pack
         slot: NO_MOD_SLOT
         is_real: true
-        is_partial_slot: false
         enabled: true
         quarantined: false
         traps: 0u32
@@ -543,7 +538,6 @@ pub fn catalog_empty() -> ModCatalog {
         parent_of: Vec.new<u32>()
         children_of: Vec.new<Vec<u32>>()
         cycles_broken: 0u32
-        has_partial_slots: false
     }
 }
 
@@ -599,7 +593,6 @@ priv fn make_dummy_parent_record(child: ModRecord, pid: str) -> ModRecord {
 /// virtual dummy parents, and propagating `child_has_update`.
 pub fn catalog_from_records(move records: Vec<ModRecord>, cfg: Config) -> ModCatalog {
     let mods: Vec<ModRecord> = Vec.new<ModRecord>()
-    let has_partial: bool = false
     for r in move records {
         if mods.len() >= MAX_CATALOG_MODS {
             break
@@ -620,9 +613,6 @@ pub fn catalog_from_records(move records: Vec<ModRecord>, cfg: Config) -> ModCat
         }
         if rec.summary.is_empty() && !rec.translated_description.is_empty() {
             rec.summary = strip_formatting(rec.translated_description)
-        }
-        if rec.is_partial_slot {
-            has_partial = true
         }
         rec.child_has_update = false
         mod_apply_auto_badges(mut rec)
@@ -706,7 +696,6 @@ pub fn catalog_from_records(move records: Vec<ModRecord>, cfg: Config) -> ModCat
         parent_of: move resolved_parent
         children_of: move children_of
         cycles_broken
-        has_partial_slots: has_partial
     }
 }
 

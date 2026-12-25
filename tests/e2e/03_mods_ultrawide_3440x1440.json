@@ -1,8 +1,8 @@
 {
   "schema_version": 1,
-  "id": "02_mods_ultrawide_3440x1440",
-  "title": "Mod Menu Ultrawide Layout Check (3440x1440, guiScale 3)",
-  "description": "Verifies ModsScreen and ModMenuOptionsScreen framing, alignment, and crispness on 3440x1440 (guiScale 3).",
+  "id": "03_mods_ultrawide_3440x1440",
+  "title": "Mod Menu Ultrawide Layout (3440x1440, guiScale 3)",
+  "description": "Verifies TitleScreen/PauseScreen, ModsScreen (with real MCAT catalog and libraries), and ModMenuOptionsScreen at 3440x1440 (guiScale 3).",
   "mods": [
     "modmenu"
   ],
@@ -14,9 +14,9 @@
   "allow_log_patterns": [
     "Failed to fetch user properties",
     "Failed to fetch Realms feature flags",
+    "Couldn't connect to realms",
     "loader_get_json: Failed to open JSON file",
-    "MinecraftClientHttpException[type=HTTP_ERROR, status=401, response=ErrorResponse[path=/player/attributes",
-    "MinecraftClientHttpException[type=HTTP_ERROR, status=401, response=null]",
+    "MinecraftClientHttpException[type=HTTP_ERROR, status=401",
     "Command failed (result=0): /gamerule send_command_feedback false",
     "Command failed (result=0): /gamerule command_block_output false",
     "Command failed (result=0): /gamerule show_advancement_messages false",
@@ -40,9 +40,12 @@
     "ALSOFT_DRIVERS": "null"
   },
   "options": {
+    "version": 5141,
+    "onboardAccessibility": false,
     "tutorialStep": "none",
     "narrator": 0,
     "soundCategory_master": 0,
+    "soundCategory_music": 0,
     "guiScale": 3,
     "overrideWidth": 3440,
     "overrideHeight": 1440,
@@ -51,7 +54,8 @@
     "bobView": false,
     "fov": 70,
     "gamma": 0.5,
-    "pauseOnLostFocus": false
+    "pauseOnLostFocus": false,
+    "key_key.modmenu.open_menu": "key.keyboard.m"
   },
   "world": {
     "name": "modmenu_uw",
@@ -234,39 +238,75 @@
       "path": "/act",
       "body": {
         "type": "key",
-        "key": "t",
+        "key": "Escape",
         "action": "tap"
       },
-      "phase": "uw_open"
-    },
-    {
-      "type": "wait_state",
-      "field": "client.screen_class",
-      "value": "net.minecraft.client.gui.screens.ChatScreen",
-      "timeout_ms": 5000,
-      "poll_ms": 50
-    },
-    {
-      "type": "wait_state",
-      "field": "client.text_input_active",
-      "value": true,
-      "timeout_ms": 5000,
-      "poll_ms": 50
-    },
-    {
-      "method": "POST",
-      "path": "/act",
-      "body": {
-        "type": "type_text",
-        "text": "/modmenu"
-      },
-      "phase": "uw_open"
+      "phase": "uw_pause"
     },
     {
       "method": "POST",
       "path": "/wait",
       "body": {
-        "frames": 3
+        "frames": 4
+      }
+    },
+    {
+      "type": "wait_state",
+      "field": "client.screen_class",
+      "value": "net.minecraft.client.gui.screens.PauseScreen",
+      "timeout_ms": 5000,
+      "poll_ms": 50
+    },
+    {
+      "method": "POST",
+      "path": "/wait",
+      "body": {
+        "frames": 8
+      }
+    },
+    {
+      "method": "GET",
+      "path": "/screenshot?stage=final",
+      "expect_status": 200,
+      "expect_content_type": "image/png",
+      "save": "18_pause_ultrawide_1440p.png",
+      "phase": "uw_pause"
+    },
+    {
+      "type": "pixel_sanity",
+      "file": "18_pause_ultrawide_1440p.png",
+      "max_checker_edges": 0,
+      "reject_blank": true
+    },
+    {
+      "method": "POST",
+      "path": "/act",
+      "body": {
+        "type": "key",
+        "key": "Escape",
+        "action": "tap"
+      },
+      "phase": "uw_pause"
+    },
+    {
+      "method": "POST",
+      "path": "/wait",
+      "body": {
+        "frames": 4
+      }
+    },
+    {
+      "type": "wait_state",
+      "field": "client.screen_class",
+      "value": null,
+      "timeout_ms": 5000,
+      "poll_ms": 50
+    },
+    {
+      "method": "POST",
+      "path": "/wait",
+      "body": {
+        "ticks": 3
       }
     },
     {
@@ -274,10 +314,17 @@
       "path": "/act",
       "body": {
         "type": "key",
-        "key": "Enter",
+        "key": "m",
         "action": "tap"
       },
-      "phase": "uw_open"
+      "phase": "uw_mods"
+    },
+    {
+      "method": "POST",
+      "path": "/wait",
+      "body": {
+        "frames": 4
+      }
     },
     {
       "type": "wait_state",
@@ -290,20 +337,20 @@
       "method": "POST",
       "path": "/wait",
       "body": {
-        "frames": 6
+        "frames": 8
       }
     },
     {
       "type": "click_node",
       "id": "mod:modmenu/modmenu.mods.filters",
       "button": "left",
-      "phase": "uw_filters"
+      "phase": "uw_mods"
     },
     {
       "method": "POST",
       "path": "/wait",
       "body": {
-        "frames": 2
+        "frames": 3
       }
     },
     {
@@ -317,27 +364,20 @@
       "method": "POST",
       "path": "/wait",
       "body": {
-        "ticks": 2
-      }
-    },
-    {
-      "method": "POST",
-      "path": "/wait",
-      "body": {
-        "frames": 4
+        "frames": 6
       }
     },
     {
       "type": "click_node",
       "id": "mod:modmenu/modmenu.mods.libraries",
       "button": "left",
-      "phase": "uw_filters"
+      "phase": "uw_mods"
     },
     {
       "method": "POST",
       "path": "/wait",
       "body": {
-        "frames": 2
+        "frames": 3
       }
     },
     {
@@ -351,27 +391,20 @@
       "method": "POST",
       "path": "/wait",
       "body": {
-        "ticks": 2
-      }
-    },
-    {
-      "method": "POST",
-      "path": "/wait",
-      "body": {
-        "frames": 4
+        "frames": 6
       }
     },
     {
       "type": "click_node",
       "id": "mod:modmenu/modmenu.row.modmenu",
       "button": "left",
-      "phase": "uw_select"
+      "phase": "uw_mods"
     },
     {
       "method": "POST",
       "path": "/wait",
       "body": {
-        "frames": 2
+        "frames": 3
       }
     },
     {
@@ -385,14 +418,7 @@
       "method": "POST",
       "path": "/wait",
       "body": {
-        "ticks": 2
-      }
-    },
-    {
-      "method": "POST",
-      "path": "/wait",
-      "body": {
-        "frames": 4
+        "frames": 6
       }
     },
     {
@@ -404,13 +430,13 @@
         "y": 4,
         "space": "gui"
       },
-      "phase": "uw_select"
+      "phase": "uw_mods"
     },
     {
       "method": "POST",
       "path": "/wait",
       "body": {
-        "frames": 3
+        "frames": 4
       }
     },
     {
@@ -418,12 +444,12 @@
       "path": "/screenshot?stage=final",
       "expect_status": 200,
       "expect_content_type": "image/png",
-      "save": "11_mods_ultrawide_1440p.png",
-      "phase": "uw_select"
+      "save": "19_mods_ultrawide_1440p.png",
+      "phase": "uw_mods"
     },
     {
       "type": "pixel_sanity",
-      "file": "11_mods_ultrawide_1440p.png",
+      "file": "19_mods_ultrawide_1440p.png",
       "max_checker_edges": 0,
       "reject_blank": true
     },
@@ -431,13 +457,13 @@
       "type": "click_node",
       "id": "mod:modmenu/modmenu.mods.configure",
       "button": "left",
-      "phase": "uw_options"
+      "phase": "uw_opts"
     },
     {
       "method": "POST",
       "path": "/wait",
       "body": {
-        "frames": 2
+        "frames": 3
       }
     },
     {
@@ -451,14 +477,7 @@
       "method": "POST",
       "path": "/wait",
       "body": {
-        "ticks": 2
-      }
-    },
-    {
-      "method": "POST",
-      "path": "/wait",
-      "body": {
-        "frames": 4
+        "frames": 6
       }
     },
     {
@@ -470,13 +489,13 @@
         "y": 4,
         "space": "gui"
       },
-      "phase": "uw_options"
+      "phase": "uw_opts"
     },
     {
       "method": "POST",
       "path": "/wait",
       "body": {
-        "frames": 3
+        "frames": 4
       }
     },
     {
@@ -484,12 +503,12 @@
       "path": "/screenshot?stage=final",
       "expect_status": 200,
       "expect_content_type": "image/png",
-      "save": "12_options_ultrawide_1440p.png",
-      "phase": "uw_options"
+      "save": "20_options_ultrawide_1440p.png",
+      "phase": "uw_opts"
     },
     {
       "type": "pixel_sanity",
-      "file": "12_options_ultrawide_1440p.png",
+      "file": "20_options_ultrawide_1440p.png",
       "max_checker_edges": 0,
       "reject_blank": true
     },
@@ -503,7 +522,7 @@
       "method": "POST",
       "path": "/wait",
       "body": {
-        "frames": 2
+        "frames": 3
       }
     },
     {
@@ -517,14 +536,7 @@
       "method": "POST",
       "path": "/wait",
       "body": {
-        "ticks": 2
-      }
-    },
-    {
-      "method": "POST",
-      "path": "/wait",
-      "body": {
-        "frames": 4
+        "frames": 6
       }
     },
     {
@@ -537,7 +549,7 @@
       "method": "POST",
       "path": "/wait",
       "body": {
-        "frames": 2
+        "frames": 3
       }
     },
     {
@@ -551,14 +563,7 @@
       "method": "POST",
       "path": "/wait",
       "body": {
-        "ticks": 2
-      }
-    },
-    {
-      "method": "POST",
-      "path": "/wait",
-      "body": {
-        "frames": 4
+        "frames": 6
       }
     },
     {

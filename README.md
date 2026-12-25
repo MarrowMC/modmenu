@@ -1,29 +1,38 @@
 # Mod Menu (Unofficial Marrow Port)
 
+![Mod Menu running on standalone Minecraft 26.4.1 with Marrow](docs/cover.webp)
+
 An **unofficial Marrow port** of [TerraformersMC/ModMenu](https://github.com/TerraformersMC/ModMenu) (`v22.0.0-rc.3`, `MIT`) written in clean-room Blood for standalone vanilla Minecraft `26.4.1`.
 
 > Not made by, endorsed by, or affiliated with Prospector, haykam821, gniftygnome, TerraformersMC, or Mojang Studios.
 
-## Status
+## Features
 
-In progress (not yet tagged `v0.0.1`). The full `ModsScreen`, `ModMenuOptionsScreen`, all 29 config options, search/sort/filter/parent-tree logic, QuickText formatting, `MMET` v1 catalog codec, `TBL_KEYBIND` declaration, 71 translations, and `/modmenu` client command are implemented and tested on Marrow `0.3.6` (`f2ab81b0`).
+- **Title and pause menu buttons:** Opens directly from `TitleScreen` (with no world loaded) and `PauseScreen`, then returns cleanly to the parent screen. Supports all 4 `TitleScreen` styles (`Icon`, `Classic`, `Replace Realms`, `Shrink`), both `PauseScreen` styles (`Icon`, `Insert`), and the bottom-left version-line mod count (plus `69`/`420` easter eggs).
+- **Live Marrow mod catalog:** Reads every loaded mod, `Library`, and `Kit` from `Core.mod_catalog` (`MCAT`/`MMET` v1), plus built-in `Minecraft`, `Marrow`, and `Java` entries, live slot health (`Quarantined`, `Sideloaded`, trap counts), square-validated VFS icons (including custom namespaces), and granted Marrow capability permissions.
+- **Native pixel-art mods screen:** Two-pane `kit_vanilla` UI (`0px` radius, recessed wells, chunky pixel scrollbars, blurred vanilla menu backdrop) with live search (including `@client`, `@server`, `@library`, `@config`, `@update`, `@deprecated`, `@quarantined`, `@sideloaded`, `@marrow`, `@minecraft`), collapsible `Sort` (`A-Z`, `Z-A`, `Has Update`) and `Libraries` (`Hidden`, `With Config`, `Shown`) buttons (Shift-click reverses), standard (`36px`) and compact (`23px`) rows, collapsible parent/child trees, QuickText descriptions, keyboard navigation (`Up`/`Down`/`Left`/`Right`/`Enter`/`Tab`), and two-step `Escape`.
+- **Cross-mod config screens:** Opens Mod Menu's own options, vanilla `OptionsScreen` for `Minecraft`, and any Marrow mod declaring `has_config_screen: true` or `provides_config_for` via `Ui.open_mod_config` and `.ScreenLifecycle`, returning cleanly to `ModsScreen` on `Done` or `Escape` and isolating failed targets.
+- **Safe vanilla host actions:** Routes `Website`, `Issues`, inline links, and `mailto:` contacts through vanilla `ConfirmLinkScreen`, opens `CreditsAndAttributionScreen` for `Minecraft`, opens the mods directory via `Ui.open_known_folder`, and enables host-mediated `.marrow`/`.clot` drag-and-drop while `ModsScreen` is open.
+- **Keybind and command:** Registers `key.modmenu.open_menu` (unbound by default, under `Miscellaneous` in `Options -> Controls -> Key Binds`) and provides `/modmenu [open|config|reload|reset|status|help]`.
+- **Options, localization, and accessibility:** All 21 UI-visible options in a scrollable 2-column grid plus 8 file-only options saved in `config/modmenu.bcfg`, all 71 upstream translation files (`MLOC` v2, including cross-mod `modmenu.{name,summary,description}Translation.<id>`), `high_contrast` and `programmer_art` sprite overlays, pointer cursor hints, and vanilla `minecraft:ui.button.click` audio.
+- **Minimal permissions:** `Input`, `Hud`, `Assets`, and `Save` only (`needs_pc_access: false`; zero `NetRaw`, `Fs`, `Process`, or `Host`). Update indicators read the offline, host-cached `.marrow/update-cache.json` (`MUP1`) index via `Core.mod_update_info`.
 
-Full parity waits on 9 Marrow core primitives tracked in [`PARITY.md`](PARITY.md) (`GAP-MM-01` through `GAP-MM-09`), including rich loaded-mod metadata, `HOOK_OPEN_CONFIG` cross-mod config-screen dispatch, `TitleScreen`/`PauseScreen` button injection, `MarrowScreen` outside a world, native `TBL_KEYBIND` registration, safe user-confirmed link/folder actions, and active-locale `MLOC` v2 loading. No fake mod lists or un-suppressed overlay buttons are used.
+## Compatibility and Known Notes
 
-## Features Working Today
-
-- **Client command:** `/modmenu [open|config|reload|reset|status|help]`
-- **Mods screen:** Native Minecraft pixel-art two-pane UI (`kit_vanilla`, `0px` radius, recessed wells, chunky pixel scrollbars), live search (including `@client`, `@server`, `@library`, `@config`, `@update`, `@deprecated`, `@quarantined`, `@sideloaded`, `@marrow`, `@minecraft`), collapsible `Sort` (`A-Z`, `Z-A`, `Has Update`) and `Libraries` (`Hidden`, `With Config`, `Shown`) buttons (Shift-click reverses), standard (`36px`) and compact (`23px`) rows, parent/child tree view, keyboard navigation (`Up`/`Down`/`Left`/`Right`/`Enter`/`Tab`), and two-step `Escape`.
-- **Details pane:** Square-validated VFS PNG icons with deterministic fallback, notched badges, version/ID, authors, `Configure...` button (opens Mod Menu's own options screen), `Website`/`Issues` and inline links via a scheme-validated `Copy Link` modal, license, granted Marrow capability permissions (sensitive/host capabilities listed first), dependencies, and credits.
-- **Options screen & config:** All 21 UI-visible options in a scrollable 2-column grid plus 8 file-only options persisted in `config/modmenu.bcfg`.
-- **Minimal permissions:** `Input`, `Hud`, `Assets`, `Save` only (`needs_pc_access: false`; zero `NetRaw`, `Fs`, `Process`, or `Host`). Update checks stay offline until Marrow exposes host-cached registry metadata.
+- **Minecraft:** `26.4.1` (standalone vanilla with Marrow; no Fabric, Quilt, Forge, NeoForge, or Mixin).
+- **Marrow:** Requires Marrow `v0.3.8+` (post-`v0.3.7` `main` `a7483680`+, `SDK_SCHEMA_HASH = 0x6406B20C1156427D`, including `MarrowMC/marrow#608`).
+- **Non-ASCII font glyphs:** All 71 translations resolve via `MLOC` v2, though Marrow's live `UiContext` currently leaves its Unicode font atlas disabled, so accented characters (such as German umlauts) render as `?` until enabled in Marrow core.
+- **Command tab-completion:** Optional Brigadier tab-completion for `/modmenu` is deferred to `v0.0.2`.
 
 ## Build and Test
 
 ```powershell
+marrow check . --strict-wiring --json
 marrow test . --sdk <marrow-sdk-dir> --db <temp-db-dir>
-marrow fuse --compile . -o modmenu.clot --mc 26.4.1 --sdk <marrow-sdk-dir> --db <temp-fuse-db>
+marrow fuse --compile --release . -o modmenu.clot --mc 26.4.1 --sdk <marrow-sdk-dir> --db <temp-fuse-db>
 ```
+
+See [`PARITY.md`](PARITY.md) for the full 101-row parity matrix and live E2E results (`tests/e2e/`).
 
 ## License and Attribution
 
