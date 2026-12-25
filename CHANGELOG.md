@@ -2,6 +2,19 @@
 
 All notable changes to the unofficial Marrow port of Mod Menu are documented here.
 
+## 2026-12-26 v0.0.2
+
+### Highlights
+
+- Custom mod links without a translation entry now show clean, readable labels (such as `Upstream`, `Wiki`, or `Bug Tracker`) instead of raw dotted keys like `inmis.upstream` or `artifacts.wiki`.
+
+### Mod Catalog and Screens
+
+#### Bug fixes
+
+- Resolved untranslated dotted link keys (excluding URLs and plain labels) through matching localized `modmenu.<suffix>` link labels first (for example `foo.wiki` to `modmenu.wiki`), then by stripping the prefix and Title-Casing `_`/`-`-separated ASCII words, while leaving exact mod translations and plain labels like `GitHub` untouched.
+- Updated `sdk` requirement to `^0.3.8` and bumped the mod version to `0.0.2` (verified on Marrow `0.3.9` / `40b25370`).
+
 ## 2026-12-25 v0.0.1
 
 ### Highlights

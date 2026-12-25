@@ -673,7 +673,108 @@ pub fn builtin_link_fallback(key: str) -> str {
     else { "" }
 }
 
-/// Resolves a link key to a human-readable label via `Assets.localize`, upstream fallbacks, or the key itself.
+@budget(max_heap_allocs: 0)
+priv fn link_key_starts_with_ci(raw: [u8], prefix: str) -> bool {
+    let p: [u8] = prefix
+    if raw.len() < p.len() {
+        return false
+    }
+    let i: u64 = 0u64
+    while i < p.len() {
+        if ascii_lower_byte(raw[i]) != p[i] {
+            return false
+        }
+        i += 1u64
+    }
+    true
+}
+
+/// Extracts the non-empty suffix after the last `.` when `key` looks like a dotted
+/// translation key (contains `.`, has no ASCII whitespace, and is not URL-like).
+pub fn dotted_link_suffix(key: str) -> Option<str> {
+    let raw: [u8] = key
+    let n: u64 = raw.len()
+    if n < 3u64 {
+        return .None
+    }
+    if key.contains("://")
+        || is_safe_external_url(key)
+        || link_key_starts_with_ci(raw, "mailto:")
+        || link_key_starts_with_ci(raw, "www.")
+    {
+        return .None
+    }
+    let has_dot: bool = false
+    let last_dot: u64 = 0u64
+    let i: u64 = 0u64
+    while i < n {
+        let c: u8 = raw[i]
+        if c == ' ' || c == '\t' || c == '\n' || c == '\r' || c == '/' || c == '@' {
+            return .None
+        }
+        if c == '.' {
+            has_dot = true
+            last_dot = i
+        }
+        i += 1u64
+    }
+    if !has_dot || last_dot == 0u64 || last_dot + 1u64 >= n {
+        return .None
+    }
+    .Some(key[(last_dot + 1u64)..n].clone())
+}
+
+/// Replaces `_` and `-` separators in a link-key suffix with single spaces and
+/// Title-Cases ASCII words (for example `bug_tracker` -> `Bug Tracker`).
+pub fn title_case_link_suffix(suffix: str) -> str {
+    let raw: [u8] = suffix
+    let out: std.bytes.Bytes = std.bytes.Bytes.with_capacity(raw.len())
+    let new_word: bool = true
+    let need_space: bool = false
+    let i: u64 = 0u64
+    while i < raw.len() {
+        let c: u8 = raw[i]
+        if c == '_' || c == '-' {
+            if out.len() > 0u64 {
+                need_space = true
+            }
+            new_word = true
+        } else {
+            if need_space {
+                out.push_byte(' ')
+                need_space = false
+            }
+            if new_word {
+                if c >= 'a' && c <= 'z' {
+                    out.push_byte(c - 32u8)
+                } else {
+                    out.push_byte(c)
+                }
+                new_word = false
+            } else {
+                out.push_byte(ascii_lower_byte(c))
+            }
+        }
+        i += 1u64
+    }
+    try { out.to_str()? } catch { std.Malformed { .. } => "" }
+}
+
+priv fn modmenu_link_key_for_suffix(suffix: str) -> str {
+    let raw: [u8] = suffix
+    let out: std.bytes.Bytes = std.bytes.Bytes.with_capacity(8u64 + raw.len())
+    out.push_str("modmenu.")
+    let i: u64 = 0u64
+    while i < raw.len() {
+        out.push_byte(ascii_lower_byte(raw[i]))
+        i += 1u64
+    }
+    try { out.to_str()? } catch { std.Malformed { .. } => "" }
+}
+
+/// Resolves a link key to a human-readable label: exact `Assets.localize` lookup,
+/// built-in `modmenu.<link>` fallback, `modmenu.<suffix>` lookup for untranslated
+/// dotted keys (avoiding non-link UI strings), Title-Cased suffix, or `key` itself.
 pub fn resolve_link_label(key: str) -> str needs { marrow.Assets } {
     if localize_opt(key) is .Some(v) {
         return v
@@ -681,6 +782,19 @@ pub fn resolve_link_label(key: str) -> str needs { marrow.Assets } {
     let fb: str = builtin_link_fallback(key)
     if !fb.is_empty() {
         return fb.clone()
+    }
+    if dotted_link_suffix(key) is .Some(suffix) {
+        let mm_key: str = modmenu_link_key_for_suffix(suffix)
+        if !mm_key.is_empty() && mm_key != key {
+            let mm_fb: str = builtin_link_fallback(mm_key)
+            if !mm_fb.is_empty() {
+                return localize_or(mm_key, mm_fb)
+            }
+        }
+        let pretty: str = title_case_link_suffix(suffix)
+        if !pretty.is_empty() {
+            return pretty
+        }
     }
     key.clone()
 }
