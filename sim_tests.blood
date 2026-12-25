@@ -640,3 +640,56 @@ test "simhost_keyboard_nav_overlays_and_rich_description_lines" {
         assert saw_priv && saw_upd
     }
 }
+
+test "simhost_resolve_link_label_fallbacks" {
+    let s: std.sync.Shared<std.sync.Mutex<marrow.SimState>> = marrow.sim_new()
+    defer marrow.sim_close(move s)
+
+    std.sync.Shared.with_mutex<marrow.SimState, ()>(s, |mut st: marrow.SimState| {
+        st.locale.insert(std.hash.xxh64("modmenu.source", 0u64), std.bytes.of_str("Quellcode"))
+        st.locale.insert(std.hash.xxh64("modmenu.license", 0u64), std.bytes.of_str("License:"))
+        st.locale.insert(std.hash.xxh64("inmis.foo", 0u64), std.bytes.of_str("Custom Foo"))
+    })
+
+    provide { marrow.SimHost(s) } {
+        // Exact translated and built-in `modmenu.*` keys.
+        assert resolve_link_label("modmenu.source") == "Quellcode"
+        assert resolve_link_label("modmenu.discord") == "Discord"
+        assert resolve_link_label("modmenu.wiki") == "Wiki"
+
+        // Mod-provided `<mod>.<suffix>` translation takes precedence.
+        assert resolve_link_label("inmis.foo") == "Custom Foo"
+
+        // Untranslated dotted key reusing `modmenu.<suffix>` (built-in and localized).
+        assert resolve_link_label("foo.wiki") == "Wiki"
+        assert resolve_link_label("foo.source") == "Quellcode"
+        assert resolve_link_label("foo.github_releases") == "GitHub Releases"
+        // Non-link `modmenu.*` UI headings (like `modmenu.license` -> "License:") do not hijack link labels.
+        assert resolve_link_label("foo.license") == "License"
+
+        // Localized `modmenu.wiki` is used for `foo.wiki` when present in the active locale.
+        std.sync.Shared.with_mutex<marrow.SimState, ()>(s, |mut st: marrow.SimState| {
+            st.locale.insert(std.hash.xxh64("modmenu.wiki", 0u64), std.bytes.of_str("Wiki (Localized)"))
+        })
+        assert resolve_link_label("foo.wiki") == "Wiki (Localized)"
+
+        // Untranslated dotted keys strip the prefix and Title-Case ASCII words.
+        assert resolve_link_label("inmis.upstream") == "Upstream"
+        assert resolve_link_label("foo.bug_tracker") == "Bug Tracker"
+        assert resolve_link_label("foo.release-notes") == "Release Notes"
+        assert resolve_link_label("a.b.mod__guide") == "Mod Guide"
+        assert resolve_link_label("modmenu.upstream") == "Upstream"
+
+        // Plain labels, URLs, and non-key dotted strings remain untouched.
+        assert resolve_link_label("GitHub") == "GitHub"
+        assert resolve_link_label("Upstream") == "Upstream"
+        assert resolve_link_label("https://example.org/foo.bar") == "https://example.org/foo.bar"
+        assert resolve_link_label("mailto:dev@example.org") == "mailto:dev@example.org"
+        assert resolve_link_label("www.example.org") == "www.example.org"
+        assert resolve_link_label("v1.0 Docs") == "v1.0 Docs"
+        assert resolve_link_label("foo.") == "foo."
+        assert resolve_link_label(".env") == ".env"
+        assert resolve_link_label("foo.___") == "foo.___"
+        assert resolve_link_label("") == ""
+    }
+}

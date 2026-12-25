@@ -6,7 +6,7 @@ namespace modmenu
 // `NetRaw`), and read-only host info keys (`mc.*`, `marrow.version`, `java.*`).
 
 /// Mod Menu's own version string matching `marrow.blood`.
-pub const SELF_VERSION: str = "0.0.1"
+pub const SELF_VERSION: str = "0.0.2"
 /// Mod Menu's own declared capability mask (`Input | Hud | Assets | Save`, `manifest.CAP_*`).
 pub const SELF_CAPS_MASK: u64 = (1u64 << 3u64) | (1u64 << 4u64) | (1u64 << 5u64) | (1u64 << 12u64)
 /// Mod Menu's own declared hook mask (including `HOOK_SCREEN_LIFECYCLE` bit 55).
