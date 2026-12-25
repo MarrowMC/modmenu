@@ -1,18 +1,15 @@
 namespace modmenu
 
-// Live Marrow runtime mod discovery (strictly honest; zero hardcoded fake mod
-// lists) plus the bounded, fail-closed `MMET` v1 binary catalog codec ready for
-// Marrow core `GAP-MM-01`.
+// Live Marrow runtime mod catalog loader backed by `marrow.Core.mod_catalog`
+// (`MMET` v1 payload assembled from fused `MCAT` v1 + live slot health),
+// `marrow.Core.mod_update_info` (offline host-cached `MUP1` index, zero
+// `NetRaw`), and read-only host info keys (`mc.*`, `marrow.version`, `java.*`).
 
-/// Upper bound of Marrow runtime slots scanned via `marrow.Core.mod_meta`.
-pub const MAX_RUNTIME_SLOTS: u32 = 256u32
 /// Mod Menu's own version string matching `marrow.blood`.
 pub const SELF_VERSION: str = "0.0.1"
 /// Mod Menu's own declared capability mask (`Input | Hud | Assets | Save`, `manifest.CAP_*`).
 pub const SELF_CAPS_MASK: u64 = (1u64 << 3u64) | (1u64 << 4u64) | (1u64 << 5u64) | (1u64 << 12u64)
-/// Corresponding `abi_vtable.SVC_*` mask returned in `ModInfo.caps_mask` on SDK 0.3.6 (see `GAP-MM-01`).
-pub const SELF_SVC_MASK: u64 = (1u64 << 0u64) | (1u64 << 1u64) | (1u64 << 2u64) | (1u64 << 5u64) | (1u64 << 9u64) | (1u64 << 10u64)
-/// Mod Menu's own declared hook mask (`Init | Shutdown | ClientTick | Hud2d | Input | ConfigReload | ClientCommand`).
+/// Mod Menu's own declared hook mask (including `HOOK_SCREEN_LIFECYCLE` bit 55).
 pub const SELF_HOOKS_MASK: u64 = (1u64 << 0u64)
     | (1u64 << 1u64)
     | (1u64 << 2u64)
@@ -20,6 +17,7 @@ pub const SELF_HOOKS_MASK: u64 = (1u64 << 0u64)
     | (1u64 << 8u64)
     | (1u64 << 38u64)
     | (1u64 << 45u64)
+    | (1u64 << 55u64)
 
 /// Little-endian FourCC magic for `MMET` v1 (`"MMET"`).
 pub const MMET_MAGIC: u32 = 0x5445_4D4Du32
@@ -31,6 +29,8 @@ pub const MMET_MAX_BYTES: u64 = 4_194_304u64
 pub const MMET_MAX_STR_BYTES: u64 = 16384u64
 /// Maximum list count per repeated field in one `MMET` v1 record.
 pub const MMET_MAX_LIST_LEN: u32 = 256u32
+/// Maximum `Core.mod_update_info` payload accepted (8 KiB).
+pub const UPDATE_INFO_MAX_BYTES: u64 = 8192u64
 
 /// `MMET` v1 record flag: `enabled`.
 pub const MMET_FLAG_ENABLED: u32 = 1u32 << 0u32
@@ -134,9 +134,9 @@ pub fn resolve_mod_icon(mut m: ModRecord) needs { marrow.Assets } {
         ni += 1u64
     }
     let fb: str = if !m.is_real {
-        "assets/modmenu/unknown_parent.png"
+        TEX_ICON_UNKNOWN_PARENT
     } else {
-        "assets/modmenu/unknown_icon.png"
+        TEX_ICON_UNKNOWN
     }
     let (fk, fd): (u64, u32) = probe_square_icon(fb)
     m.icon_path = fb
@@ -144,13 +144,16 @@ pub fn resolve_mod_icon(mut m: ModRecord) needs { marrow.Assets } {
     m.icon_dim = fd
 }
 
-@budget(max_heap_allocs: 0)
-priv fn is_populated_slot(info: marrow.ModInfo) -> bool {
-    info.enabled
-        || info.caps_mask != 0u64
-        || info.hooks_mask != 0u64
-        || info.traps != 0u32
-        || info.last_us != 0u32
+/// Reads active built-in resource-pack overlay flags (`ui.high_contrast`, `ui.programmer_art`).
+pub fn read_pack_overlays() -> PackOverlays needs { marrow.Core } {
+    let hc: bool = parse_cfg_bool(marrow.Core.cfg_get_str("ui.high_contrast", "0"), false)
+    let pa: bool = parse_cfg_bool(marrow.Core.cfg_get_str("ui.programmer_art", "0"), false)
+    PackOverlays { high_contrast: hc, programmer_art: pa }
+}
+
+/// Returns `true` when the running Minecraft version is a stable release (`mc.stable == "1"`).
+pub fn read_mc_stable() -> bool needs { marrow.Core } {
+    parse_cfg_bool(marrow.Core.cfg_get_str("mc.stable", "1"), true)
 }
 
 priv fn make_minecraft_record(mc_ver: str) -> ModRecord {
@@ -159,14 +162,14 @@ priv fn make_minecraft_record(mc_ver: str) -> ModRecord {
     m.side = .Both
     m.kind = .Mod
     m.origin = .Builtin
-    m.icon_path = "assets/modmenu/minecraft_icon.png"
+    m.icon_path = TEX_ICON_MINECRAFT
     m.website = "https://www.minecraft.net/"
     m.issues = "https://aka.ms/snapshotbugs?ref=game"
     m.licenses.push("Minecraft EULA")
     m.authors.push("Mojang Studios")
     m.namespaces.push("minecraft")
-    // Opening vanilla `OptionsScreen` from a `MarrowScreen` awaits `GAP-MM-02` / `GAP-MM-06`.
-    m.has_config_screen = false
+    // Opens vanilla `OptionsScreen` via `Ui.open_mod_config("minecraft")`.
+    m.has_config_screen = true
     m.allows_update_checks = false
     m
 }
@@ -178,7 +181,7 @@ priv fn make_marrow_record(marrow_ver: str) -> ModRecord {
     m.side = .Both
     m.kind = .Library
     m.origin = .Builtin
-    m.icon_path = "assets/modmenu/marrow_icon.png"
+    m.icon_path = TEX_ICON_MARROW
     m.website = "https://marrowmc.com"
     m.issues = "https://github.com/MarrowMC/marrow/issues"
     m.source = "https://github.com/MarrowMC/marrow"
@@ -199,7 +202,7 @@ priv fn make_java_record(java_ver: str, java_vendor: str, java_url: str, java_vm
     m.side = .Both
     m.kind = .Library
     m.origin = .Builtin
-    m.icon_path = "assets/modmenu/java_icon.png"
+    m.icon_path = TEX_ICON_JAVA
     if !java_vendor.is_empty() {
         m.authors.push(java_vendor.clone())
     }
@@ -210,23 +213,16 @@ priv fn make_java_record(java_ver: str, java_vendor: str, java_url: str, java_vm
     m
 }
 
-priv fn make_self_record(slot_info: Option<marrow.ModInfo>) -> ModRecord {
+priv fn make_self_fallback_record(self_slot: u32) -> ModRecord {
     let m: ModRecord = mod_record_new(MOD_ID, "Mod Menu", SELF_VERSION)
     m.description = "Adds a mod menu to view the list of mods you have installed. Unofficial Marrow port of TerraformersMC/ModMenu (v22.0.0-rc.3)."
     m.side = .Client
     m.kind = .Mod
     m.origin = .Pack
+    m.slot = self_slot
     m.caps_mask = SELF_CAPS_MASK
     m.hooks_mask = SELF_HOOKS_MASK
-    if slot_info is .Some(info) {
-        m.slot = info.slot
-        // Keep declared `manifest.CAP_*` mask; SDK 0.3.6 `ModInfo.caps_mask` holds `SVC_*` bits (`GAP-MM-01`).
-        m.hooks_mask = info.hooks_mask
-        m.traps = info.traps
-        m.enabled = info.enabled
-        m.last_us = info.last_us
-    }
-    m.icon_path = "assets/modmenu/icon.png"
+    m.icon_path = TEX_ICON_MODMENU
     m.website = "https://github.com/MarrowMC/modmenu"
     m.issues = "https://github.com/MarrowMC/modmenu/issues"
     m.source = "https://github.com/MarrowMC/modmenu"
@@ -238,105 +234,193 @@ priv fn make_self_record(slot_info: Option<marrow.ModInfo>) -> ModRecord {
     m.authors.push("haykam821")
     m.authors.push("gniftygnome")
     m.authors.push("TerraformersMC")
-
-    let authors_grp: Vec<CreditPerson> = Vec.new<CreditPerson>()
-    authors_grp.push(CreditPerson { name: "MarrowMC (unofficial port)", email: "", homepage: "https://github.com/MarrowMC/modmenu" })
-    authors_grp.push(CreditPerson { name: "Prospector (upstream)", email: "", homepage: "https://github.com/TerraformersMC/ModMenu" })
-    authors_grp.push(CreditPerson { name: "haykam821 (upstream)", email: "", homepage: "" })
-    authors_grp.push(CreditPerson { name: "gniftygnome (upstream)", email: "", homepage: "" })
-    authors_grp.push(CreditPerson { name: "TerraformersMC (upstream)", email: "", homepage: "https://github.com/TerraformersMC" })
-    m.credits.push(CreditGroup { role: "Author", people: move authors_grp })
-
-    let contrib_grp: Vec<CreditPerson> = Vec.new<CreditPerson>()
-    contrib_grp.push(CreditPerson { name: "Upstream Mod Menu contributors (see THIRD_PARTY_NOTICES.md)", email: "", homepage: "https://github.com/TerraformersMC/ModMenu" })
-    m.credits.push(CreditGroup { role: "Contributor", people: move contrib_grp })
-
     m.namespaces.push(MOD_ID.clone())
     m.has_config_screen = true
     m.allows_update_checks = true
     m
 }
 
-priv fn make_partial_slot_record(info: marrow.ModInfo) -> ModRecord {
-    let sid: str = "slot-${info.slot}"
-    let sname: str = "Loaded Mod (Slot ${info.slot})"
-    let m: ModRecord = mod_record_new(sid, sname, "")
-    let hcnt: u32 = popcount_u64(info.hooks_mask)
-    let ccnt: u32 = popcount_u64(info.caps_mask)
-    m.description = "Active Marrow runtime slot ${info.slot} (${ccnt} service bits, ${hcnt} hooks). Full manifest metadata (ID, name, version, authors, icon, links, and config-screen dispatch) awaits Marrow Core metadata API (GAP-MM-01)."
-    m.side = .Both
-    m.kind = .Mod
-    m.origin = if info.is_builtin { .Builtin } else { .Sideloaded }
-    m.slot = info.slot
-    m.is_partial_slot = true
-    m.enabled = info.enabled
-    m.traps = info.traps
-    m.last_us = info.last_us
-    m.caps_mask = info.caps_mask
-    m.hooks_mask = info.hooks_mask
-    m.allows_update_checks = false
-    m
+// Ensures `authors` appear under an `"Author"` credit group and sorts role groups
+// alphabetically, matching upstream `FabricMod.getCredits()`.
+priv fn normalize_credits(mut m: ModRecord) {
+    if m.authors.len() > 0u64 {
+        let has_author_grp: bool = false
+        let gi: u64 = 0u64
+        while gi < m.credits.len() {
+            if ascii_eq_ci_trimmed(m.credits[gi].role, "author") {
+                has_author_grp = true
+                break
+            }
+            gi += 1u64
+        }
+        if !has_author_grp {
+            let ppl: Vec<CreditPerson> = Vec.with_capacity<CreditPerson>(m.authors.len())
+            let ai: u64 = 0u64
+            while ai < m.authors.len() {
+                if !m.authors[ai].is_empty() {
+                    ppl.push(CreditPerson { name: m.authors[ai].clone(), email: "", homepage: "" })
+                }
+                ai += 1u64
+            }
+            if ppl.len() > 0u64 {
+                m.credits.push(CreditGroup { role: "Author", people: move ppl })
+            }
+        }
+    }
+    // Stable insertion sort by role name (case-insensitive).
+    let n: u64 = m.credits.len()
+    let i: u64 = 1u64
+    while i < n {
+        let j: u64 = i
+        while j > 0u64 && cmp_ascii_ci(m.credits[j - 1u64].role, m.credits[j].role) == .Greater {
+            let tmp_a: CreditGroup = std.mem.replace<CreditGroup>(mut m.credits[j - 1u64], CreditGroup { role: "", people: Vec.new<CreditPerson>() })
+            let tmp_b: CreditGroup = std.mem.replace<CreditGroup>(mut m.credits[j], move tmp_a)
+            m.credits[j - 1u64] = move tmp_b
+            j -= 1u64
+        }
+        i += 1u64
+    }
 }
 
-/// Scans the live Marrow runtime (`Core.mc_code`, `Core.mod_meta`, `Core.cfg_get_str`)
-/// and builds an honest `ModCatalog` with zero fabricated third-party mod entries.
+/// Queries cached, host-mediated update info for `mod_id` via `marrow.Core.mod_update_info`
+/// (zero network sockets; backed by `.marrow/update-cache.json`).
+pub fn query_mod_update(mod_id: str, min_channel: UpdateChannel) -> Option<UpdateInfo> needs { marrow.Core } {
+    if mod_id.is_empty() || mod_id.len() > marrow.MAX_MOD_ID_ARG_BYTES {
+        return .None
+    }
+    let ch_u8: u8 = update_channel_rank(min_channel)
+    let probe: [u8; 0] = []
+    let total: i64 = marrow.Core.mod_update_info(mod_id, ch_u8, mut probe)
+    if total < 16i64 || total.to_u64() > UPDATE_INFO_MAX_BYTES {
+        return .None
+    }
+    let buf: Vec<u8> = Vec.filled<u8>(total.to_u64(), 0u8)
+    let got: i64 = marrow.Core.mod_update_info(mod_id, ch_u8, mut buf.view_of_mut())
+    if got != total {
+        return .None
+    }
+    let .Some(info) = marrow.decode_mod_update_info(buf.view_of()) else {
+        return .None
+    }
+    let ch: UpdateChannel = match info.channel {
+        0u8 => .Alpha,
+        1u8 => .Beta,
+        _ => .Release,
+    }
+    let url: str = if is_safe_external_url(info.download_url) { info.download_url.clone() } else { "" }
+    .Some(UpdateInfo {
+        available: info.available
+        version: info.version.clone()
+        source_name: info.source_name.clone()
+        message: ""
+        download_url: move url
+        channel: ch
+    })
+}
+
+/// Refreshes cached host-mediated `update_info` and `child_has_update` on every entry in `cat`.
+pub fn refresh_catalog_updates(mut cat: ModCatalog, cfg: Config) needs { marrow.Core } {
+    let i: u64 = 0u64
+    while i < cat.mods.len() {
+        if cfg.update_checker && cat.mods[i].is_real && mod_allows_updates(cat.mods[i], cfg) {
+            let mid: str = cat.mods[i].id.clone()
+            cat.mods[i].update_info = query_mod_update(mid, cfg.update_channel)
+        } else {
+            cat.mods[i].update_info = .None
+        }
+        i += 1u64
+    }
+    catalog_refresh_child_updates(mut cat, cfg)
+}
+
+priv fn read_core_mod_catalog() -> (Vec<ModRecord>, bool) needs { marrow.Core } {
+    let probe: [u8; 0] = []
+    let total: i64 = marrow.Core.mod_catalog(mut probe)
+    if total < 12i64 {
+        return (Vec.new<ModRecord>(), false)
+    }
+    if total.to_u64() > MMET_MAX_BYTES {
+        marrow.Core.log(.Warn, "Core.mod_catalog payload exceeds 4 MiB limit ($total bytes); skipping.")
+        return (Vec.new<ModRecord>(), true)
+    }
+    let buf: Vec<u8> = Vec.filled<u8>(total.to_u64(), 0u8)
+    let got: i64 = marrow.Core.mod_catalog(mut buf.view_of_mut())
+    if got != total {
+        marrow.Core.log(.Warn, "Core.mod_catalog size changed during read ($got != $total); skipping.")
+        return (Vec.new<ModRecord>(), true)
+    }
+    match decode_mmet_v1(buf.view_of()) {
+        .Ok(list) => (move list, true),
+        .Err(_e) => {
+            marrow.Core.log(.Warn, "Core.mod_catalog returned malformed MMET v1 payload; ignoring.")
+            (Vec.new<ModRecord>(), true)
+        },
+    }
+}
+
+/// Loads the live `ModCatalog` from `marrow.Core.mod_catalog`, `Core.mod_update_info`,
+/// and read-only host metadata keys (`mc.version`, `marrow.version`, `java.*`).
 pub fn build_live_catalog(cfg: Config) -> ModCatalog needs { marrow.Core, marrow.Assets } {
-    let mc_ver: str = decode_mc_code(marrow.Core.mc_code())
+    let mc_cfg: str = marrow.Core.cfg_get_str("mc.version", "")
+    let mc_ver: str = if mc_cfg.is_empty() { decode_mc_code(marrow.Core.mc_code()) } else { mc_cfg }
     let marrow_ver: str = marrow.Core.cfg_get_str("marrow.version", "")
     let java_ver: str = marrow.Core.cfg_get_str("java.version", "")
     let java_vendor: str = marrow.Core.cfg_get_str("java.vendor", "")
     let java_url: str = marrow.Core.cfg_get_str("java.vendor.url", "")
     let java_vm: str = marrow.Core.cfg_get_str("java.vm.name", "")
 
-    let populated: Vec<marrow.ModInfo> = Vec.new<marrow.ModInfo>()
-    let self_matches: u32 = 0u32
-    let self_match_idx: u64 = 0u64
-    let s: u32 = 0u32
-    while s < MAX_RUNTIME_SLOTS {
-        let info: marrow.ModInfo = marrow.Core.mod_meta(s)
-        if is_populated_slot(info) {
-            if (info.caps_mask == SELF_CAPS_MASK || info.caps_mask == SELF_SVC_MASK) && info.hooks_mask == SELF_HOOKS_MASK {
-                self_matches += 1u32
-                self_match_idx = populated.len()
-            }
-            populated.push(info)
-        }
-        s += 1u32
-    }
-
-    // Only bind a runtime slot to `modmenu` when it uniquely matches our exact caps+hooks mask.
-    let self_slot: Option<marrow.ModInfo> = if self_matches == 1u32 {
-        .Some(populated[self_match_idx])
-    } else {
-        .None
-    }
-
-    let recs: Vec<ModRecord> = Vec.with_capacity<ModRecord>(populated.len() + 4u64)
+    let (loaded, had_catalog): (Vec<ModRecord>, bool) = read_core_mod_catalog()
+    let recs: Vec<ModRecord> = Vec.with_capacity<ModRecord>(loaded.len() + 4u64)
     recs.push(make_minecraft_record(mc_ver))
     recs.push(make_marrow_record(marrow_ver))
     recs.push(make_java_record(java_ver, java_vendor, java_url, java_vm))
-    recs.push(make_self_record(self_slot))
 
-    let pi: u64 = 0u64
-    while pi < populated.len() {
-        if !(self_matches == 1u32 && pi == self_match_idx) {
-            recs.push(make_partial_slot_record(populated[pi]))
+    let saw_self: bool = false
+    for item in move loaded {
+        let rec: ModRecord = move item
+        if rec.id == "minecraft" || rec.id == "marrow" || rec.id == "java" {
+            continue
         }
-        pi += 1u64
+        if rec.id == MOD_ID {
+            saw_self = true
+            rec.has_config_screen = true
+        }
+        if rec.name.is_empty() {
+            rec.name = rec.id.clone()
+        }
+        recs.push(move rec)
+    }
+    if !saw_self && !had_catalog {
+        recs.push(make_self_fallback_record(marrow.Core.self_mod_slot()))
     }
 
     let ri: u64 = 0u64
     while ri < recs.len() {
+        normalize_credits(mut recs[ri])
         resolve_mod_icon(mut recs[ri])
         localize_mod_record(mut recs[ri], cfg)
+        if cfg.update_checker && recs[ri].is_real && mod_allows_updates(recs[ri], cfg) {
+            let mid: str = recs[ri].id.clone()
+            recs[ri].update_info = query_mod_update(mid, cfg.update_channel)
+        }
         ri += 1u64
     }
 
-    catalog_from_records(move recs, cfg)
+    let cat: ModCatalog = catalog_from_records(move recs, cfg)
+    // Resolve icons and translations for any synthesized virtual dummy parents.
+    let ci: u64 = 0u64
+    while ci < cat.mods.len() {
+        if !cat.mods[ci].is_real {
+            resolve_mod_icon(mut cat.mods[ci])
+            localize_mod_record(mut cat.mods[ci], cfg)
+        }
+        ci += 1u64
+    }
+    cat
 }
 
 // ---------------------------------------------------------------------------
-// Bounded, fail-closed `MMET` v1 binary codec (matches `GAP-MM-01` proposal)
+// Bounded, fail-closed `MMET` v1 binary codec (matches `manifest/catalog.blood`)
 // ---------------------------------------------------------------------------
 
 priv fn w_str(mut w: prim.ByteWriter, s: str) {
@@ -470,18 +554,9 @@ priv fn r_str(mut r: prim.ByteReader) -> Result<str, MmetError> {
     if len > MMET_MAX_STR_BYTES {
         return .Err(.LimitExceeded)
     }
-    if r.remaining() < len {
-        return .Err(.Truncated)
-    }
-    let buf: Vec<u8> = Vec.with_capacity<u8>(len)
-    let i: u64 = 0u64
-    while i < len {
-        let .Some(b) = r.read_u8() else { return .Err(.Truncated) }
-        buf.push(b)
-        i += 1u64
-    }
+    let .Some(sl) = r.take(len) else { return .Err(.Truncated) }
     try {
-        .Ok(std.text.from_utf8(buf)?)
+        .Ok(std.text.from_utf8_slice(sl)?)
     } catch {
         std.Malformed { .. } => .Err(.InvalidUtf8),
     }

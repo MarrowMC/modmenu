@@ -52,10 +52,85 @@ pub const SPR_VANILLA_ERROR_HI: str = "minecraft:textures/gui/sprites/world_list
 /// Full-sprite `src` rect clamped by `ui.draw_sprite_subrect` to the sprite's true texel size.
 pub const FULL_SPRITE_SRC: f32 = 2048.0f32
 
-/// Shared neutral deepslate palette (`0xRRGGBBAA`, strictly achromatic per `DESIGN_BIBLE.md`).
-pub const COL_BACKDROP: u32 = 0x101010E8u32
+/// High-contrast overlay 20x20 sprite paths.
+pub const SPR_HC_CFG_ENABLED: str = "assets/modmenu/textures/gui/overlays/high_contrast/configure/enabled.png"
+/// High-contrast configure sprite (disabled).
+pub const SPR_HC_CFG_DISABLED: str = "assets/modmenu/textures/gui/overlays/high_contrast/configure/disabled.png"
+/// High-contrast configure sprite (focused).
+pub const SPR_HC_CFG_FOCUSED: str = "assets/modmenu/textures/gui/overlays/high_contrast/configure/focused.png"
+/// High-contrast filters sprite (enabled).
+pub const SPR_HC_FLT_ENABLED: str = "assets/modmenu/textures/gui/overlays/high_contrast/filters/enabled.png"
+/// High-contrast filters sprite (disabled).
+pub const SPR_HC_FLT_DISABLED: str = "assets/modmenu/textures/gui/overlays/high_contrast/filters/disabled.png"
+/// High-contrast filters sprite (focused).
+pub const SPR_HC_FLT_FOCUSED: str = "assets/modmenu/textures/gui/overlays/high_contrast/filters/focused.png"
+/// High-contrast mods sprite (enabled).
+pub const SPR_HC_MODS_ENABLED: str = "assets/modmenu/textures/gui/overlays/high_contrast/mods/enabled.png"
+/// High-contrast mods sprite (disabled).
+pub const SPR_HC_MODS_DISABLED: str = "assets/modmenu/textures/gui/overlays/high_contrast/mods/disabled.png"
+/// High-contrast mods sprite (focused).
+pub const SPR_HC_MODS_FOCUSED: str = "assets/modmenu/textures/gui/overlays/high_contrast/mods/focused.png"
+/// Programmer Art configure sprite (enabled).
+pub const SPR_PA_CFG_ENABLED: str = "assets/modmenu/textures/gui/overlays/programmer_art/configure/enabled.png"
+/// Programmer Art configure sprite (disabled).
+pub const SPR_PA_CFG_DISABLED: str = "assets/modmenu/textures/gui/overlays/programmer_art/configure/disabled.png"
+/// Programmer Art configure sprite (focused).
+pub const SPR_PA_CFG_FOCUSED: str = "assets/modmenu/textures/gui/overlays/programmer_art/configure/focused.png"
+/// Vanilla GUI atlas sprite IDs (16x16 center-cropped from upstream 20x20 for pixel-exact `MenuButtonSpec`).
+pub const ATLAS_MODS_16_ENABLED: str = "modmenu:mods_16/enabled"
+/// Vanilla GUI atlas sprite ID for disabled 16x16 Mods icon button.
+pub const ATLAS_MODS_16_DISABLED: str = "modmenu:mods_16/disabled"
+/// Vanilla GUI atlas sprite ID for focused 16x16 Mods icon button.
+pub const ATLAS_MODS_16_FOCUSED: str = "modmenu:mods_16/focused"
+/// Vanilla GUI atlas sprite ID for high-contrast enabled 16x16 Mods icon button.
+pub const ATLAS_MODS_16_HC_ENABLED: str = "modmenu:mods_16_hc/enabled"
+/// Vanilla GUI atlas sprite ID for high-contrast disabled 16x16 Mods icon button.
+pub const ATLAS_MODS_16_HC_DISABLED: str = "modmenu:mods_16_hc/disabled"
+/// Vanilla GUI atlas sprite ID for high-contrast focused 16x16 Mods icon button.
+pub const ATLAS_MODS_16_HC_FOCUSED: str = "modmenu:mods_16_hc/focused"
+/// Vanilla UI button click sound identifier.
+pub const SOUND_UI_BUTTON_CLICK: str = "minecraft:ui.button.click"
+
+/// Active built-in resource-pack overlay flags mirrored from `ui.high_contrast` and `ui.programmer_art`.
+@derive(Copy, Eq)
+pub struct PackOverlays {
+    /// `true` when the built-in `high_contrast` resource pack is enabled.
+    pub high_contrast: bool
+    /// `true` when the built-in `programmer_art` resource pack is enabled.
+    pub programmer_art: bool
+}
+
+/// Returns default (no overlay packs enabled) `PackOverlays`.
+@budget(max_heap_allocs: 0)
+pub fn pack_overlays_default() -> PackOverlays {
+    PackOverlays { high_contrast: false, programmer_art: false }
+}
+
+/// Selects the matching `kit_vanilla.VanillaTheme` for `overlays`.
+pub fn theme_for_overlays(overlays: PackOverlays) -> kit_vanilla.VanillaTheme {
+    if overlays.high_contrast {
+        kit_vanilla.VanillaTheme.high_contrast()
+    } else {
+        kit_vanilla.VanillaTheme.dark()
+    }
+}
+
+/// Plays vanilla's standard UI button click sound (`minecraft:ui.button.click`, volume `0.25`, pitch `1.0`).
+pub fn play_button_click() needs { marrow.Ui } {
+    let _ok: bool = marrow.Ui.play_client_sound(
+        prim.id_hash_full(SOUND_UI_BUTTON_CLICK),
+        marrow.SOUND_SOURCE_UI,
+        0.25f32,
+        1.0f32,
+        true,
+        marrow.Vec3d { x: 0.0f64, y: 0.0f64, z: 0.0f64 },
+    )
+}
+
+/// Shared neutral deepslate palette (`0xRRGGBBAA`, translucent over vanilla's blurred menu background).
+pub const COL_BACKDROP: u32 = 0x101010B8u32
 /// Header and footer band fill (`0xRRGGBBAA`).
-pub const COL_BAND: u32 = 0x1A1A1AF2u32
+pub const COL_BAND: u32 = 0x161616D4u32
 /// Dark 1px separator line (`0xRRGGBBAA`).
 pub const COL_SEP_DARK: u32 = 0x080808FFu32
 /// Subtle light 1px separator line (`0xRRGGBBAA`).
@@ -385,16 +460,37 @@ pub fn draw_mod_icon(m: ModRecord, x: f32, y: f32, size: f32, random_java_colors
     // Partial slots or missing sprites without `unknown_icon.png` loaded get a deterministic tile.
     let fb_path: str = if !m.is_real { TEX_ICON_UNKNOWN_PARENT } else { TEX_ICON_UNKNOWN }
     let fb_src: marrow.Rect = marrow.rect(0.0f32, 0.0f32, FULL_SPRITE_SRC, FULL_SPRITE_SRC)
-    if !m.is_partial_slot && marrow.Ui.sprite(prim.id_hash_full(fb_path), fb_src, dst, 0xFFFFFFFFu32) {
+    if marrow.Ui.sprite(prim.id_hash_full(fb_path), fb_src, dst, 0xFFFFFFFFu32) {
         return
     }
     draw_fallback_icon(m.id, m.translated_name, sx, sy, sz)
 }
 
-/// Draws a 20x20 beveled `kit_vanilla` button overlaid with one of Mod Menu's 20x20 pixel sprites.
-/// Returns `(clicked, hovered)`.
+/// Resolves the 20x20 VFS sprite path for an icon button, honoring `high_contrast` and `programmer_art`.
+@budget(max_heap_allocs: 0)
+pub fn icon_button_sprite_path(kind: IconBtnKind, enabled: bool, focused: bool, overlays: PackOverlays) -> str {
+    if overlays.high_contrast {
+        return match kind {
+            .Configure => if !enabled { SPR_HC_CFG_DISABLED } else if focused { SPR_HC_CFG_FOCUSED } else { SPR_HC_CFG_ENABLED },
+            .Filters => if !enabled { SPR_HC_FLT_DISABLED } else if focused { SPR_HC_FLT_FOCUSED } else { SPR_HC_FLT_ENABLED },
+            .Mods => if !enabled { SPR_HC_MODS_DISABLED } else if focused { SPR_HC_MODS_FOCUSED } else { SPR_HC_MODS_ENABLED },
+        }
+    }
+    if overlays.programmer_art && kind == .Configure {
+        return if !enabled { SPR_PA_CFG_DISABLED } else if focused { SPR_PA_CFG_FOCUSED } else { SPR_PA_CFG_ENABLED }
+    }
+    match kind {
+        .Configure => if !enabled { SPR_CFG_DISABLED } else if focused { SPR_CFG_FOCUSED } else { SPR_CFG_ENABLED },
+        .Filters => if !enabled { SPR_FLT_DISABLED } else if focused { SPR_FLT_FOCUSED } else { SPR_FLT_ENABLED },
+        .Mods => if !enabled { SPR_MODS_DISABLED } else if focused { SPR_MODS_FOCUSED } else { SPR_MODS_ENABLED },
+    }
+}
+
+/// Draws a 20x20 beveled `kit_vanilla` button overlaid with one of Mod Menu's 20x20 pixel sprites,
+/// honoring `high_contrast` and `programmer_art` resource-pack overlays. Returns `(clicked, hovered)`.
 pub fn draw_icon_button(
     th: kit_vanilla.VanillaTheme,
+    overlays: PackOverlays,
     id: str,
     kind: IconBtnKind,
     enabled: bool,
@@ -405,13 +501,10 @@ pub fn draw_icon_button(
     let hovered: bool = marrow.Ui.hit_test(sr)
     let clicked: bool = kit_vanilla.mc_button_sdk(th, id, "", enabled, sr)
     if active_highlight && enabled {
-        frame_1px(sr.x, sr.y, sr.w, sr.h, 0xFFFFFFCCu32)
+        let hi_col: u32 = if overlays.high_contrast { 0xFFFF00FFu32 } else { 0xFFFFFFCCu32 }
+        frame_1px(sr.x, sr.y, sr.w, sr.h, hi_col)
     }
-    let path: str = match kind {
-        .Configure => if !enabled { SPR_CFG_DISABLED } else if hovered { SPR_CFG_FOCUSED } else { SPR_CFG_ENABLED },
-        .Filters => if !enabled { SPR_FLT_DISABLED } else if hovered || active_highlight { SPR_FLT_FOCUSED } else { SPR_FLT_ENABLED },
-        .Mods => if !enabled { SPR_MODS_DISABLED } else if hovered { SPR_MODS_FOCUSED } else { SPR_MODS_ENABLED },
-    }
+    let path: str = icon_button_sprite_path(kind, enabled, hovered || (kind == .Filters && active_highlight), overlays)
     let src: marrow.Rect = marrow.rect(0.0f32, 0.0f32, 20.0f32, 20.0f32)
     if !marrow.Ui.sprite(prim.id_hash_full(path), src, sr, 0xFFFFFFFFu32) {
         // Minimal crisp pixel fallback (used in SimHost or if VFS sprite is absent).

@@ -21,7 +21,9 @@ TerraformersMC, or Mojang Studios.
   the contributors listed in upstream `fabric.mod.json` and credited in the
   in-game Mod Menu entry).
 
-### Imported upstream static assets (MIT)
+### Imported and derived upstream static assets (MIT)
+
+Total bundled assets: **107 files** (**36 PNGs** + **71 translation JSONs**).
 
 - `assets/modmenu/icon.png` (16x16), `icon_large.png` (512x512),
   `java_icon.png` (16x16), `minecraft_icon.png` (9x9 original stylized grass
@@ -30,13 +32,21 @@ TerraformersMC, or Mojang Studios.
   `parent_mod.png` (256x256).
 - `assets/modmenu/textures/gui/sprites/{configure,filters,mods}/{disabled,enabled,focused}.png`
   (9 files, 20x20 each).
+- `assets/modmenu/textures/gui/sprites/mods_16/{disabled,enabled,focused}.png`
+  (3 files, 16x16 each): exact `crop=16:16:2:2` center crops of upstream's
+  20x20 `mods/*.png` (preserving the centered 13x13 glyph without
+  nearest-neighbor scaling distortion inside vanilla's 16x16 `ScaledWidgetSprites`
+  menu icon buttons).
+- `assets/modmenu/textures/gui/sprites/mods_16_hc/{disabled,enabled,focused}.png`
+  (3 files, 16x16 each): exact `crop=16:16:2:2` center crops of upstream's
+  20x20 `high_contrast` `mods/*.png` for the `high_contrast` resource pack.
 - `assets/modmenu/textures/gui/overlays/high_contrast/{configure,filters,mods}/{disabled,enabled,focused}.png`
   (9 files, copied from upstream `src/main/resources/high_contrast/...`).
 - `assets/modmenu/textures/gui/overlays/programmer_art/configure/{disabled,enabled,focused}.png`
   (3 files, copied from upstream `src/main/resources/programmer_art/...`).
 - `assets/modmenu/lang/*.json` (all 71 upstream translation files).
-  - `en_us.json` retains every upstream key verbatim and appends Marrow-specific
-    keys (`modmenu.badge.serverOnly`, `modmenu.badge.marrow`,
+  - `en_us.json` (195 keys) retains every upstream key verbatim and appends
+    Marrow-specific keys (`modmenu.badge.serverOnly`, `modmenu.badge.marrow`,
     `modmenu.badge.quarantined`, `modmenu.badge.sideloaded`,
     `modmenu.permissions*`, `modmenu.dependencies`, `modmenu.link.*`, etc.).
   - `tt_ru.json` and `uz_uz.json` each had a single `U+2014` character in
@@ -54,10 +64,10 @@ TerraformersMC, or Mojang Studios.
   Fabric, Quilt, Forge, or Mixin dependencies).
 - Zero Mojang-owned vanilla PNGs (such as `minecraft:icon/trial_available`,
   `minecraft:world_list/error`, or `textures/misc/unknown_pack.png`) are
-  bundled.
+  bundled; vanilla sprites are referenced by resource identifier at runtime only.
 
 ## 2. Marrow Brand Icon
 
-- **Source:** `MarrowMC/marrow` (`assets/brand/marrow-icon-256.png`, snapshot
-  `f2ab81b0`), resized to 64x64 RGBA PNG at `assets/modmenu/marrow_icon.png`.
+- **Source:** `MarrowMC/marrow` (`assets/brand/marrow-icon-256.png`), resized to
+  64x64 RGBA PNG at `assets/modmenu/marrow_icon.png` (1 file).
 - **License:** MIT License (`Copyright (c) 2026 MarrowMC contributors`).

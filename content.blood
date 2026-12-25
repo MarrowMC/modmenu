@@ -2,8 +2,8 @@ namespace modmenu
 
 // Declarative content definitions harvested by `marrow fuse --compile`.
 // Registers `key.modmenu.open_menu` (unbound by default, `minecraft:misc`
-// category) in `TBL_KEYBIND`. Live `Options.keyMappings` wiring and
-// `Input.keybind_consume_click` await Marrow core `GAP-MM-05`.
+// category) in `TBL_KEYBIND`, surfaced in Options -> Controls -> Key Binds
+// and queried via `marrow.Input.keybind_just_pressed`.
 
 /// Canonical Mod Menu mod identifier and Minecraft resource namespace.
 pub const MOD_ID: str = "modmenu"

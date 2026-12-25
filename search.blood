@@ -19,7 +19,7 @@ pub struct ShowingCounts {
     pub libs_total: u32
 }
 
-/// Computed placement for the `TitleScreen` Mods button (for `GAP-MM-04` wiring).
+/// Computed placement for the `TitleScreen` Mods button.
 @derive(Copy, Eq)
 pub struct TitleButtonPlan {
     /// `false` when `modify_title_screen` is `false`.
@@ -46,7 +46,7 @@ pub struct TitleButtonPlan {
     pub show_update_badge: bool
 }
 
-/// Computed placement for the `PauseScreen` Mods button (for `GAP-MM-04` wiring).
+/// Computed placement for the `PauseScreen` Mods button.
 @derive(Copy, Eq)
 pub struct PauseButtonPlan {
     /// `false` when `modify_game_menu` is `false`.

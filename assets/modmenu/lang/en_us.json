@@ -188,16 +188,10 @@
   "modmenu.status.quarantined": "Quarantined after runtime traps (%s recorded).",
   "modmenu.status.disabled": "Disabled in the Marrow runtime.",
   "modmenu.status.traps": "Runtime traps recorded: %s",
-  "modmenu.link.modal.title": "External Link",
-  "modmenu.link.modal.note": "Direct browser opening awaits Marrow Core confirmation dialog support. Copy the address below to open it yourself.",
-  "modmenu.link.modal.copy": "Copy Link",
-  "modmenu.link.modal.cancel": "Cancel",
-  "modmenu.link.copied": "Copied link to clipboard.",
   "modmenu.link.invalid": "Blocked unsafe or malformed link.",
-  "modmenu.folder.unavailable": "Opening the mods folder directly awaits Marrow Core safe-folder support.",
-  "modmenu.credits.unavailable": "Opening vanilla Credits awaits Marrow Core screen-stack support.",
-  "modmenu.meta.partialNote": "Slot metadata only (SDK 0.3.6)",
-  "modmenu.update.offlineNote": "Update checks stay offline until Marrow Core exposes host-cached registry metadata (no direct internet access).",
+  "modmenu.update.offlineNote": "Reads cached updates from .marrow/update-cache.json without direct internet access.",
   "modmenu.options.reset": "Reset Defaults",
-  "modmenu.empty": "No matching mods found."
+  "modmenu.empty": "No matching mods found.",
+  "modmenu.link.failed": "Could not open link confirmation dialog.",
+  "modmenu.folder.failed": "Could not open the mods folder."
 }

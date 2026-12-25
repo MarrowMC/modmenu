@@ -4,23 +4,24 @@ namespace modmenu
 // standalone vanilla Minecraft 26.4.1.
 //
 // Client-only mod entrypoint (`caps: [.Input, .Hud, .Assets, .Save]`, zero
-// `NetRaw`/`Fs`/`Process`, `needs_pc_access: false`). Live state is boxed
-// behind `std.Box<LiveState>` inside `marrow.StateLease` so hook stack frames
-// stay tiny on the 1 MiB Windows JVM render thread.
-//
-// Pending Marrow core primitives (tracked in `PARITY.md` as `GAP-MM-01..09`):
-// - `GAP-MM-01`: rich loaded-mod metadata (`MMET`), quarantine status, runtime versions
-// - `GAP-MM-02`: `HOOK_OPEN_CONFIG` + `Ui.open_mod_config` + screen-stack return
-// - `GAP-MM-03`: `MarrowScreen` outside a world (`TitleScreen`) and over `PauseScreen`
-// - `GAP-MM-04`: `TitleScreen` / `PauseScreen` button injection & version-line suffix
-// - `GAP-MM-05`: native `TBL_KEYBIND` registration in `Options.keyMappings` + query
-// - `GAP-MM-06`: user-confirmed `open_url`, `open_known_folder`, `open_vanilla_screen`, mod drop
-// - `GAP-MM-07`: active-locale `MLOC` v2 / `MLC2` & vanilla `Language` in `Assets.localize`
-// - `GAP-MM-08`: optional host-cached registry update info (no `NetRaw`)
-// - `GAP-MM-09`: vanilla GUI atlas sprites, overlay packs, UI click sound / cursor shape
+// `NetRaw`/`Fs`/`Process`/`Host`, `needs_pc_access: false`). Live state is
+// boxed behind `std.Box<LiveState>` inside `marrow.StateLease` so hook stack
+// frames stay tiny on the 1 MiB Windows JVM render thread.
 
 /// Maximum client ticks to wait for `ChatScreen` to close after `/modmenu` before dropping the open request.
 pub const PENDING_OPEN_TIMEOUT_TICKS: u8 = 20u8
+/// Stable identifier for the injected `TitleScreen` Mods button.
+pub const MENU_BTN_TITLE_ID: str = "modmenu:title_mods"
+/// Stable identifier for the injected `PauseScreen` Mods button.
+pub const MENU_BTN_PAUSE_ID: str = "modmenu:pause_mods"
+/// Action ID queued by clicking either injected Mods button.
+pub const MENU_ACTION_OPEN_MODS: u32 = 1u32
+/// `Ui.open_local_screen_ex` flags used by Mod Menu (opens over menus, pauses singleplayer, draws vanilla menu blur/panorama).
+pub const MODS_SCREEN_FLAGS: u32 = marrow.SCREEN_FLAG_ALLOW_OVER_MENU
+    | marrow.SCREEN_FLAG_PAUSE
+    | marrow.SCREEN_FLAG_MENU_BG
+
+priv const MAX_MENU_ACTION_DRAIN: u32 = 16u32
 
 /// Active view hosted inside `MODS_SCREEN_ID` (strictly session-only; never persisted).
 @derive(Copy, Eq)
@@ -46,9 +47,9 @@ pub enum ClientCmd {
     Reload
     /// Reset all 29 config options to upstream defaults and save.
     Reset
-    /// Log current mod count and key config settings.
+    /// Print current mod count and key config settings.
     Status
-    /// Log brief command usage.
+    /// Print brief command usage.
     Help
 }
 
@@ -61,6 +62,10 @@ pub struct KeyLatch {
     pub up: bool
     /// Previous `Down` state.
     pub down: bool
+    /// Previous `PageUp` state.
+    pub page_up: bool
+    /// Previous `PageDown` state.
+    pub page_down: bool
     /// Previous `Left` state.
     pub left: bool
     /// Previous `Right` state.
@@ -79,16 +84,26 @@ pub struct LiveState {
     pub config_dirty: bool
     /// Cached localized UI strings.
     pub labels: Labels
+    /// Active built-in resource-pack overlay flags (`high_contrast`, `programmer_art`).
+    pub overlays: PackOverlays
     /// Live resolved mod catalog.
     pub catalog: ModCatalog
     /// Active view inside `MODS_SCREEN_ID` (never persisted).
     pub active_view: ActiveView
     /// `true` when closing `Options` should return to `Mods` instead of closing the screen.
     pub return_to_mods: bool
+    /// `true` while our `MarrowScreen` was suspended beneath a child mod or vanilla screen.
+    pub was_suspended: bool
+    /// Mod ID awaiting deferred `Ui.last_config_open_status()` check (empty when idle).
+    pub pending_config_mod_id: str
     /// Pending view to open once `ChatScreen` finishes closing (never persisted).
     pub pending_view: ActiveView
     /// Remaining ticks before `pending_view` expires.
     pub pending_ticks: u8
+    /// Fingerprint of the last synced `TitleScreen`/`PauseScreen` button and suffix state.
+    pub last_menu_fp: u64
+    /// `true` once `sync_menu_chrome` has pushed at least once.
+    pub menu_synced: bool
     /// `ModsScreen` UI state (never persisted).
     pub mods_ui: ModsScreenState
     /// Key edge-latch to prevent held keys from double-firing across `on_input` calls.
@@ -102,6 +117,8 @@ pub fn key_latch_empty() -> KeyLatch {
         esc: false
         up: false
         down: false
+        page_up: false
+        page_down: false
         left: false
         right: false
         enter: false
@@ -115,11 +132,16 @@ pub fn live_state_new() -> LiveState {
         config: config_default()
         config_dirty: false
         labels: labels_default()
+        overlays: pack_overlays_default()
         catalog: catalog_empty()
         active_view: .None
         return_to_mods: false
+        was_suspended: false
+        pending_config_mod_id: ""
         pending_view: .None
         pending_ticks: 0u8
+        last_menu_fp: 0u64
+        menu_synced: false
         mods_ui: mods_screen_state_new()
         keys: key_latch_empty()
     }
@@ -145,7 +167,7 @@ priv fn cmd_eq_ci(raw: [u8], from: u64, to: u64, lower: str) -> bool {
     true
 }
 
-/// Parses a client command string (without a leading `/`) into a `ClientCmd`.
+/// Parses a client command string (with or without a leading `/`) into a `ClientCmd`.
 @budget(max_heap_allocs: 0)
 pub fn parse_client_command(text: str) -> ClientCmd {
     let raw: [u8] = text
@@ -190,42 +212,184 @@ pub fn parse_client_command(text: str) -> ClientCmd {
     }
 }
 
+/// Builds the `marrow.MenuButtonSpec` for `TitleScreen` matching `cfg.mods_button_style`.
+pub fn build_title_menu_button_spec(
+    cfg: Config,
+    label: str,
+    show_badge: bool,
+    high_contrast: bool,
+) -> marrow.MenuButtonSpec {
+    let (placement, anchor, is_icon): (u8, str, bool) = match cfg.mods_button_style {
+        .Icon => (marrow.MENU_PLACE_ICON_ROW, "", true),
+        .Classic => (marrow.MENU_PLACE_CLASSIC_SHIFT_AFTER_KEY, "menu.online", false),
+        .ReplaceRealms => (marrow.MENU_PLACE_REPLACE_BY_KEY, "menu.online", false),
+        .Shrink => (marrow.MENU_PLACE_SPLIT_RIGHT_OF_KEY, "menu.online", false),
+    }
+    let (en, dis, foc): (str, str, str) = if !is_icon {
+        ("", "", "")
+    } else if high_contrast {
+        (ATLAS_MODS_16_HC_ENABLED, ATLAS_MODS_16_HC_DISABLED, ATLAS_MODS_16_HC_FOCUSED)
+    } else {
+        (ATLAS_MODS_16_ENABLED, ATLAS_MODS_16_DISABLED, ATLAS_MODS_16_FOCUSED)
+    }
+    marrow.MenuButtonSpec {
+        id_hash: prim.id_hash_full(MENU_BTN_TITLE_ID)
+        target: marrow.MENU_TARGET_TITLE
+        placement
+        show_badge
+        open_screen_id: MODS_SCREEN_ID
+        action_id: MENU_ACTION_OPEN_MODS
+        anchor_key: anchor
+        label: label.clone()
+        tooltip: if is_icon { label.clone() } else { "" }
+        sprite_enabled: en
+        sprite_disabled: dis
+        sprite_focused: foc
+    }
+}
+
+/// Builds the `marrow.MenuButtonSpec` for `PauseScreen` matching `cfg.game_menu_button_style`.
+pub fn build_pause_menu_button_spec(
+    cfg: Config,
+    label: str,
+    show_badge: bool,
+    high_contrast: bool,
+) -> marrow.MenuButtonSpec {
+    let is_icon: bool = cfg.game_menu_button_style == .Icon
+    let placement: u8 = if is_icon { marrow.MENU_PLACE_ICON_ROW } else { marrow.MENU_PLACE_FULL_ROW_AFTER_ICONS }
+    let (en, dis, foc): (str, str, str) = if !is_icon {
+        ("", "", "")
+    } else if high_contrast {
+        (ATLAS_MODS_16_HC_ENABLED, ATLAS_MODS_16_HC_DISABLED, ATLAS_MODS_16_HC_FOCUSED)
+    } else {
+        (ATLAS_MODS_16_ENABLED, ATLAS_MODS_16_DISABLED, ATLAS_MODS_16_FOCUSED)
+    }
+    marrow.MenuButtonSpec {
+        id_hash: prim.id_hash_full(MENU_BTN_PAUSE_ID)
+        target: marrow.MENU_TARGET_PAUSE
+        placement
+        show_badge
+        open_screen_id: MODS_SCREEN_ID
+        action_id: MENU_ACTION_OPEN_MODS
+        anchor_key: ""
+        label: label.clone()
+        tooltip: if is_icon { label.clone() } else { "" }
+        sprite_enabled: en
+        sprite_disabled: dis
+        sprite_focused: foc
+    }
+}
+
+priv fn compute_menu_fp(
+    cfg: Config,
+    title_lbl: str,
+    pause_lbl: str,
+    suffix: str,
+    show_badge: bool,
+    high_contrast: bool,
+) -> u64 {
+    let h: std.hash.Xxh64 = std.hash.Xxh64.new(0u64)
+    let flags: [u8; 6] = [
+        if cfg.modify_title_screen { 1u8 } else { 0u8 },
+        if cfg.modify_game_menu { 1u8 } else { 0u8 },
+        match cfg.mods_button_style { .Classic => 0u8, .ReplaceRealms => 1u8, .Shrink => 2u8, .Icon => 3u8 },
+        match cfg.game_menu_button_style { .Insert => 0u8, .Icon => 1u8 },
+        if show_badge { 1u8 } else { 0u8 },
+        if high_contrast { 1u8 } else { 0u8 },
+    ]
+    let sep: [u8; 1] = [0u8]
+    h.update(flags)
+    h.update(title_lbl)
+    h.update(sep)
+    h.update(pause_lbl)
+    h.update(sep)
+    h.update(suffix)
+    h.finish()
+}
+
+priv fn sync_menu_chrome(mut st: LiveState, force: bool) needs { marrow.Ui } {
+    let count: u32 = displayed_mod_count(st.catalog, st.config)
+    let has_upd: bool = are_mod_updates_available(st.catalog, st.config, st.mods_ui.error_ids.view_of())
+    let show_badge: bool = st.config.button_update_badge && has_upd
+    let title_lbl: str = create_mods_button_text(st.labels, st.config, count, true)
+    let pause_lbl: str = create_mods_button_text(st.labels, st.config, count, false)
+    let suffix_raw: str = create_title_count_suffix(st.labels, st.config, count)
+    let suffix: str = if suffix_raw.len() <= marrow.MAX_TITLE_VERSION_SUFFIX_BYTES {
+        suffix_raw
+    } else {
+        let cut: u64 = suffix_raw.floor_char_boundary(marrow.MAX_TITLE_VERSION_SUFFIX_BYTES)
+        suffix_raw[0u64..cut].clone()
+    }
+    let fp: u64 = compute_menu_fp(st.config, title_lbl, pause_lbl, suffix, show_badge, st.overlays.high_contrast)
+    if !force && st.menu_synced && st.last_menu_fp == fp {
+        return
+    }
+    if st.config.modify_title_screen {
+        let tspec: marrow.MenuButtonSpec = build_title_menu_button_spec(st.config, title_lbl, show_badge, st.overlays.high_contrast)
+        let _ok: bool = marrow.Ui.set_menu_button(tspec)
+    } else {
+        let _ok: bool = marrow.Ui.clear_menu_button(prim.id_hash_full(MENU_BTN_TITLE_ID))
+    }
+    if st.config.modify_game_menu {
+        let pspec: marrow.MenuButtonSpec = build_pause_menu_button_spec(st.config, pause_lbl, show_badge, st.overlays.high_contrast)
+        let _ok: bool = marrow.Ui.set_menu_button(pspec)
+    } else {
+        let _ok: bool = marrow.Ui.clear_menu_button(prim.id_hash_full(MENU_BTN_PAUSE_ID))
+    }
+    let _sok: bool = marrow.Ui.set_title_version_suffix(suffix)
+    st.last_menu_fp = fp
+    st.menu_synced = true
+}
+
 priv fn screen_is_ours() -> bool needs { marrow.Ui } {
     marrow.Ui.gui_screen_open() && marrow.Ui.gui_screen_id() == MODS_SCREEN_ID.to_u32()
 }
 
 priv fn refresh_catalog_and_labels(mut st: LiveState) needs { marrow.Core, marrow.Assets } {
+    st.overlays = read_pack_overlays()
+    st.mods_ui.mc_stable = read_mc_stable()
     st.labels = labels_load()
     st.catalog = build_live_catalog(st.config)
     mods_screen_invalidate(mut st.mods_ui)
 }
 
-priv fn try_open_view(mut st: LiveState, target: ActiveView) -> bool needs { marrow.Core, marrow.Ui, marrow.Save, marrow.Assets } {
-    if target == .None {
-        return false
-    }
-    if st.active_view != .None && screen_is_ours() {
-        st.active_view = target
-        st.return_to_mods = false
-        st.pending_view = .None
-        st.pending_ticks = 0u8
-        return true
-    }
-    if marrow.Ui.gui_screen_open() {
-        return false
-    }
-    if !marrow.Ui.open_local_screen(MODS_SCREEN_ID) {
-        return false
-    }
+priv fn sync_drop_flag(st: LiveState) needs { marrow.Ui } {
+    let want: bool = st.active_view == .Mods && !st.config.disable_drag_and_drop
+    let _ok: bool = marrow.Ui.set_accept_mod_drop(want)
+}
+
+priv fn activate_already_open_view(mut st: LiveState, target: ActiveView) needs { marrow.Core, marrow.Ui, marrow.Save, marrow.Assets } {
     st.config = config_load()
     st.config_dirty = false
     refresh_catalog_and_labels(mut st)
     mods_screen_reset_transient(mut st.mods_ui)
     st.active_view = target
     st.return_to_mods = false
+    st.was_suspended = false
+    st.pending_config_mod_id = ""
     st.pending_view = .None
     st.pending_ticks = 0u8
     st.keys = key_latch_empty()
+    sync_drop_flag(st)
+    sync_menu_chrome(mut st, false)
+}
+
+priv fn try_open_view(mut st: LiveState, target: ActiveView) -> bool needs { marrow.Core, marrow.Ui, marrow.Save, marrow.Assets } {
+    if target == .None {
+        return false
+    }
+    if st.active_view != .None && screen_is_ours() && !marrow.Ui.is_screen_suspended() {
+        st.active_view = target
+        st.return_to_mods = false
+        st.pending_view = .None
+        st.pending_ticks = 0u8
+        sync_drop_flag(st)
+        return true
+    }
+    if !marrow.Ui.open_local_screen_ex(MODS_SCREEN_ID, MODS_SCREEN_FLAGS) {
+        return false
+    }
+    activate_already_open_view(mut st, target)
     true
 }
 
@@ -234,15 +398,36 @@ priv fn close_all_and_save(mut st: LiveState, call_close: bool) needs { marrow.U
         config_save(st.config)
         st.config_dirty = false
     }
+    let _d: bool = marrow.Ui.set_accept_mod_drop(false)
+    marrow.Ui.request_cursor(marrow.CURSOR_DEFAULT)
     marrow.Ui.set_focus(0u64)
     mods_screen_reset_transient(mut st.mods_ui)
     st.active_view = .None
     st.return_to_mods = false
+    st.was_suspended = false
+    st.pending_config_mod_id = ""
     st.pending_view = .None
     st.pending_ticks = 0u8
     st.keys = key_latch_empty()
+    sync_menu_chrome(mut st, false)
     if call_close && screen_is_ours() {
         let _ok: bool = marrow.Ui.close_local_screen()
+    }
+}
+
+priv fn config_open_error_msg(rc: i32) -> str {
+    if rc == marrow.CONFIG_OPEN_NO_CONFIG_SCREEN {
+        "Mod does not expose a config screen."
+    } else if rc == marrow.CONFIG_OPEN_DISABLED_OR_QUARANTINED {
+        "Mod or config provider is disabled or quarantined."
+    } else if rc == marrow.CONFIG_OPEN_FAILED_OR_TRAPPED {
+        "Config screen trapped or failed to open."
+    } else if rc == marrow.CONFIG_OPEN_DENIED_OR_DEPTH_LIMIT {
+        "Config screen open was denied or hit the screen stack depth limit."
+    } else if rc == marrow.CONFIG_OPEN_UNKNOWN_MOD {
+        "Target mod is not loaded."
+    } else {
+        "Unexpected config screen status ($rc)."
     }
 }
 
@@ -256,24 +441,87 @@ priv fn open_mod_config_request(mut st: LiveState, mod_id: str) needs { marrow.C
         st.mods_ui.want_focus_search = false
         st.return_to_mods = true
         st.active_view = .Options
+        sync_drop_flag(st)
         return
     }
-    // Cross-mod config screen dispatch awaits `GAP-MM-02` (`HOOK_OPEN_CONFIG` / `Ui.open_mod_config`).
-    let msg: str = "Cross-mod config screen dispatch awaits Marrow Core GAP-MM-02."
+    marrow.Ui.set_focus(0u64)
+    st.mods_ui.search_focused = false
+    st.mods_ui.want_focus_search = false
+    let rc: i32 = marrow.Ui.open_mod_config(mod_id)
+    if rc == marrow.CONFIG_OPEN_OK {
+        if mod_id != "minecraft" {
+            st.pending_config_mod_id = mod_id.clone()
+        }
+        return
+    }
+    let msg: str = config_open_error_msg(rc)
     mods_screen_record_error(mut st.mods_ui, mod_id, msg)
     marrow.Core.log(.Warn, "Cannot open config screen for '$mod_id': $msg")
 }
 
-priv fn close_options_view(mut st: LiveState) needs { marrow.Ui, marrow.Save } {
+priv fn poll_pending_config_open(mut st: LiveState) needs { marrow.Core, marrow.Ui } {
+    if st.pending_config_mod_id.is_empty() {
+        return
+    }
+    let rc: i32 = marrow.Ui.last_config_open_status()
+    if rc == marrow.CONFIG_OPEN_PENDING {
+        return
+    }
+    if rc != marrow.CONFIG_OPEN_OK && rc != marrow.CONFIG_OPEN_NONE {
+        let mid: str = st.pending_config_mod_id.clone()
+        let msg: str = config_open_error_msg(rc)
+        mods_screen_record_error(mut st.mods_ui, mid, msg)
+        marrow.Core.log(.Warn, "Config screen failed for '$mid': $msg")
+    }
+    st.pending_config_mod_id = ""
+}
+
+priv fn drain_menu_actions(mut st: LiveState) needs { marrow.Core, marrow.Ui, marrow.Save, marrow.Assets } {
+    let want_open: bool = false
+    let n: u32 = 0u32
+    while n < MAX_MENU_ACTION_DRAIN {
+        let .Some(aid) = marrow.Ui.poll_menu_action() else {
+            break
+        }
+        if aid == MENU_ACTION_OPEN_MODS {
+            want_open = true
+        }
+        n += 1u32
+    }
+    if want_open {
+        if screen_is_ours() {
+            activate_already_open_view(mut st, .Mods)
+        } else {
+            let _ok: bool = try_open_view(mut st, .Mods)
+        }
+    } else if st.active_view == .None && screen_is_ours() && !marrow.Ui.is_screen_suspended() {
+        activate_already_open_view(mut st, .Mods)
+    }
+}
+
+priv fn handle_resume_if_needed(mut st: LiveState) needs { marrow.Core, marrow.Ui, marrow.Assets } {
+    if !st.was_suspended {
+        return
+    }
+    st.was_suspended = false
+    st.keys = key_latch_empty()
+    refresh_catalog_and_labels(mut st)
+    sync_drop_flag(st)
+    sync_menu_chrome(mut st, false)
+}
+
+priv fn close_options_view(mut st: LiveState) needs { marrow.Core, marrow.Ui, marrow.Save } {
     config_save(st.config)
     st.config_dirty = false
     let cfg_snap: Config = std.mem.replace<Config>(mut st.config, config_default())
-    catalog_refresh_child_updates(mut st.catalog, cfg_snap)
+    refresh_catalog_updates(mut st.catalog, cfg_snap)
     st.config = move cfg_snap
     mods_screen_invalidate(mut st.mods_ui)
+    sync_menu_chrome(mut st, false)
     if st.return_to_mods && screen_is_ours() {
         st.active_view = .Mods
         st.return_to_mods = false
+        sync_drop_flag(st)
     } else {
         close_all_and_save(mut st, true)
     }
@@ -287,8 +535,14 @@ priv fn poll_edge(code: u32, mut prev: bool) -> bool needs { marrow.Input } {
     fired
 }
 
-/// Initializes Mod Menu, loads or creates `config/modmenu.bcfg`, and builds the initial catalog.
-pub fn on_init() needs { marrow.Core, marrow.Save, marrow.Assets } {
+priv fn send_local_msg(msg: str) needs { marrow.Core, marrow.Ui } {
+    let _ok: bool = marrow.Ui.add_client_message("[Mod Menu] $msg", marrow.CLIENT_MSG_SYSTEM)
+    marrow.Core.log(.Info, msg)
+}
+
+/// Initializes Mod Menu, loads `config/modmenu.bcfg`, builds the live `MCAT` catalog,
+/// and registers the `TitleScreen` and `PauseScreen` Mods buttons and version suffix.
+pub fn on_init() needs { marrow.Core, marrow.Save, marrow.Assets, marrow.Ui } {
     let .Some(lease) = claim_live_state() else {
         return
     }
@@ -298,15 +552,19 @@ pub fn on_init() needs { marrow.Core, marrow.Save, marrow.Assets } {
     sl[0u64].config_dirty = false
     sl[0u64].active_view = .None
     sl[0u64].return_to_mods = false
+    sl[0u64].was_suspended = false
+    sl[0u64].pending_config_mod_id = ""
     sl[0u64].pending_view = .None
     sl[0u64].pending_ticks = 0u8
+    sl[0u64].menu_synced = false
     mods_screen_reset_transient(mut sl[0u64].mods_ui)
     refresh_catalog_and_labels(mut sl[0u64])
+    sync_menu_chrome(mut sl[0u64], true)
     let cnt: u32 = displayed_mod_count(sl[0u64].catalog, sl[0u64].config)
-    marrow.Core.log(.Info, "Initialized ($cnt entries visible).")
+    marrow.Core.log(.Info, "Initialized ($cnt entries loaded).")
 }
 
-/// Flushes unsaved config, clears all session-only UI state, and drops the persistent state box.
+/// Flushes unsaved config, clears menu buttons and session-only UI state, and drops the state box.
 pub fn on_shutdown() needs { marrow.Core, marrow.Save, marrow.Ui } {
     match marrow.state_try_claim<std.Box<LiveState>>() {
         .Ready { lease } => {
@@ -319,6 +577,9 @@ pub fn on_shutdown() needs { marrow.Core, marrow.Save, marrow.Ui } {
             }
             sl[0u64].pending_view = .None
             sl[0u64].pending_ticks = 0u8
+            let _ct: bool = marrow.Ui.clear_menu_button(prim.id_hash_full(MENU_BTN_TITLE_ID))
+            let _cp: bool = marrow.Ui.clear_menu_button(prim.id_hash_full(MENU_BTN_PAUSE_ID))
+            let _cs: bool = marrow.Ui.set_title_version_suffix("")
             marrow.state_release<std.Box<LiveState>>(move lease)
         },
         .Missing => {},
@@ -327,8 +588,8 @@ pub fn on_shutdown() needs { marrow.Core, marrow.Save, marrow.Ui } {
     marrow.state_drop<std.Box<LiveState>>()
 }
 
-/// Reloads `config/modmenu.bcfg`, localized labels, and the live mod catalog.
-pub fn on_config_reload() needs { marrow.Core, marrow.Save, marrow.Assets } {
+/// Reloads `config/modmenu.bcfg`, localized labels, live catalog, and vanilla menu buttons.
+pub fn on_config_reload() needs { marrow.Core, marrow.Save, marrow.Assets, marrow.Ui } {
     let .Some(lease) = claim_live_state() else {
         return
     }
@@ -337,6 +598,47 @@ pub fn on_config_reload() needs { marrow.Core, marrow.Save, marrow.Assets } {
     sl[0u64].config = config_load()
     sl[0u64].config_dirty = false
     refresh_catalog_and_labels(mut sl[0u64])
+    if sl[0u64].active_view != .None && screen_is_ours() {
+        sync_drop_flag(sl[0u64])
+    }
+    sync_menu_chrome(mut sl[0u64], false)
+}
+
+/// Handles `HOOK_SCREEN_LIFECYCLE`: responds to targeted `SCREEN_EVENT_OPEN_CONFIG` for `modmenu`
+/// and refreshes menu button labels/overlays after `TitleScreen`, `PauseScreen`, language, or pack changes.
+pub fn on_screen_lifecycle() needs { marrow.Core, marrow.Ui, marrow.Save, marrow.Assets } {
+    let .Some(ev) = marrow.Ui.screen_event() else {
+        return
+    }
+    let .Ready { lease } = marrow.state_try_claim<std.Box<LiveState>>() else {
+        return
+    }
+    defer marrow.state_release<std.Box<LiveState>>(move lease)
+    let sl: [LiveState] = std.Box.view_of_mut<LiveState>(mut lease.value)
+
+    if ev.kind == marrow.SCREEN_EVENT_OPEN_CONFIG {
+        let target: str = marrow.Core.command_text()
+        let is_self: bool = target.is_empty()
+            || target == MOD_ID
+            || ev.target_mod_hash == prim.id_hash_full(MOD_ID)
+        if is_self {
+            let _ok: bool = try_open_view(mut sl[0u64], .Options)
+        }
+        return
+    }
+
+    if ev.kind == marrow.SCREEN_EVENT_INIT_POST
+        && (ev.screen_kind == marrow.SCREEN_KIND_TITLE || ev.screen_kind == marrow.SCREEN_KIND_PAUSE)
+    {
+        sl[0u64].overlays = read_pack_overlays()
+        sl[0u64].labels = labels_load()
+        sync_menu_chrome(mut sl[0u64], false)
+    } else if ev.kind == marrow.SCREEN_EVENT_CLOSE
+        && (ev.screen_kind == marrow.SCREEN_KIND_LANGUAGE || ev.screen_kind == marrow.SCREEN_KIND_PACK_SELECTION)
+    {
+        refresh_catalog_and_labels(mut sl[0u64])
+        sync_menu_chrome(mut sl[0u64], false)
+    }
 }
 
 /// Handles the client-side `/modmenu` command (`open`, `config`, `reload`, `reset`, `status`, `help`).
@@ -372,27 +674,30 @@ pub fn on_client_command() needs { marrow.Core, marrow.Ui, marrow.Save, marrow.A
             sl[0u64].config = config_load()
             sl[0u64].config_dirty = false
             refresh_catalog_and_labels(mut sl[0u64])
-            marrow.Core.log(.Info, "Reloaded: ${config_summary(sl[0u64].config)}")
+            sync_menu_chrome(mut sl[0u64], false)
+            send_local_msg("Reloaded: ${config_summary(sl[0u64].config)}")
         },
         .Reset => {
             sl[0u64].config = config_default()
             config_save(sl[0u64].config)
             sl[0u64].config_dirty = false
             refresh_catalog_and_labels(mut sl[0u64])
-            marrow.Core.log(.Info, "Reset config to defaults.")
+            sync_menu_chrome(mut sl[0u64], false)
+            send_local_msg("Reset config to defaults.")
         },
         .Status => {
             let cnt: u32 = displayed_mod_count(sl[0u64].catalog, sl[0u64].config)
-            marrow.Core.log(.Info, "Count=$cnt ${config_summary(sl[0u64].config)}")
+            send_local_msg("Count=$cnt ${config_summary(sl[0u64].config)}")
         },
         .Help => {
-            marrow.Core.log(.Info, "Usage: /modmenu [open|config|reload|reset|status|help]")
+            send_local_msg("Usage: /modmenu [open|config|reload|reset|status|help]")
         },
     }
 }
 
-/// Drains deferred `/modmenu` opens, detects external screen closes, and ticks the status toast.
-pub fn on_client_tick() needs { marrow.Core, marrow.Ui, marrow.Save, marrow.Assets } {
+/// Drains menu-button clicks, deferred `/modmenu` opens, `key.modmenu.open_menu`,
+/// deferred `open_mod_config` status, screen suspend/resume, and toast countdown.
+pub fn on_client_tick() needs { marrow.Core, marrow.Input, marrow.Ui, marrow.Save, marrow.Assets } {
     let .Ready { lease } = marrow.state_try_claim<std.Box<LiveState>>() else {
         return
     }
@@ -406,11 +711,23 @@ pub fn on_client_tick() needs { marrow.Core, marrow.Ui, marrow.Save, marrow.Asse
         }
     }
 
+    drain_menu_actions(mut sl[0u64])
+    poll_pending_config_open(mut sl[0u64])
+
     if sl[0u64].active_view != .None {
-        if !screen_is_ours() {
+        if marrow.Ui.is_screen_suspended() {
+            sl[0u64].was_suspended = true
+            return
+        }
+        if screen_is_ours() {
+            handle_resume_if_needed(mut sl[0u64])
+        } else {
             close_all_and_save(mut sl[0u64], false)
         }
-    } else if sl[0u64].pending_ticks > 0u8 && sl[0u64].pending_view != .None {
+        return
+    }
+
+    if sl[0u64].pending_ticks > 0u8 && sl[0u64].pending_view != .None {
         let target: ActiveView = sl[0u64].pending_view
         if !try_open_view(mut sl[0u64], target) {
             sl[0u64].pending_ticks -= 1u8
@@ -418,10 +735,15 @@ pub fn on_client_tick() needs { marrow.Core, marrow.Ui, marrow.Save, marrow.Asse
                 sl[0u64].pending_view = .None
             }
         }
+        return
+    }
+
+    if marrow.Input.keybind_just_pressed(keybind_open_menu_hash()) {
+        let _ok: bool = try_open_view(mut sl[0u64], .Mods)
     }
 }
 
-/// Handles two-step `Escape`, modal/options back-navigation, and `ModsScreen` keyboard navigation.
+/// Handles two-step `Escape`, options back-navigation, and `ModsScreen` keyboard navigation.
 pub fn on_input() needs { marrow.Core, marrow.Input, marrow.Ui, marrow.Save } {
     let .Ready { lease } = marrow.state_try_claim<std.Box<LiveState>>() else {
         return
@@ -429,7 +751,7 @@ pub fn on_input() needs { marrow.Core, marrow.Input, marrow.Ui, marrow.Save } {
     defer marrow.state_release<std.Box<LiveState>>(move lease)
     let sl: [LiveState] = std.Box.view_of_mut<LiveState>(mut lease.value)
 
-    if sl[0u64].active_view == .None || !screen_is_ours() {
+    if sl[0u64].active_view == .None || marrow.Ui.is_screen_suspended() || !screen_is_ours() {
         sl[0u64].keys = key_latch_empty()
         return
     }
@@ -438,6 +760,8 @@ pub fn on_input() needs { marrow.Core, marrow.Input, marrow.Ui, marrow.Save } {
     let esc: bool = poll_edge(marrow.KEY_ESCAPE, mut kl.esc)
     let up: bool = poll_edge(marrow.KEY_UP, mut kl.up)
     let down: bool = poll_edge(marrow.KEY_DOWN, mut kl.down)
+    let pg_up: bool = poll_edge(marrow.KEY_PAGE_UP, mut kl.page_up)
+    let pg_dn: bool = poll_edge(marrow.KEY_PAGE_DOWN, mut kl.page_down)
     let left: bool = poll_edge(marrow.KEY_LEFT, mut kl.left)
     let right: bool = poll_edge(marrow.KEY_RIGHT, mut kl.right)
     let enter: bool = poll_edge(marrow.KEY_ENTER, mut kl.enter)
@@ -447,12 +771,6 @@ pub fn on_input() needs { marrow.Core, marrow.Input, marrow.Ui, marrow.Save } {
     if esc {
         if sl[0u64].active_view == .Options {
             close_options_view(mut sl[0u64])
-            marrow.Core.cancel_event()
-            return
-        }
-        if !sl[0u64].mods_ui.modal_url.is_empty() {
-            sl[0u64].mods_ui.modal_url = ""
-            sl[0u64].mods_ui.modal_label = ""
             marrow.Core.cancel_event()
             return
         }
@@ -475,6 +793,8 @@ pub fn on_input() needs { marrow.Core, marrow.Input, marrow.Ui, marrow.Save } {
 
     let nav_key: u32 = if up { marrow.KEY_UP }
         else if down { marrow.KEY_DOWN }
+        else if pg_up { marrow.KEY_PAGE_UP }
+        else if pg_dn { marrow.KEY_PAGE_DOWN }
         else if left { marrow.KEY_LEFT }
         else if right { marrow.KEY_RIGHT }
         else if enter { marrow.KEY_ENTER }
@@ -493,6 +813,9 @@ pub fn on_input() needs { marrow.Core, marrow.Input, marrow.Ui, marrow.Save } {
         nav_key,
     )
     sl[0u64].mods_ui = move ui_tmp
+    if kr.play_click {
+        play_button_click()
+    }
     if nav_key == marrow.KEY_TAB && was_focused && !sl[0u64].mods_ui.search_focused {
         marrow.Ui.set_focus(0u64)
     }
@@ -504,7 +827,8 @@ pub fn on_input() needs { marrow.Core, marrow.Input, marrow.Ui, marrow.Save } {
     }
 }
 
-/// Renders `ModsScreen` or `ModMenuOptionsScreen` exclusively while `MODS_SCREEN_ID` is open and owned by this mod.
+/// Renders `ModsScreen` or `ModMenuOptionsScreen` exclusively while `MODS_SCREEN_ID`
+/// is open, owned by this mod, and not suspended beneath a child screen.
 pub fn on_hud_2d() needs { marrow.Core, marrow.Input, marrow.Ui, marrow.Save, marrow.Assets } {
     let .Ready { lease } = marrow.state_try_claim<std.Box<LiveState>>() else {
         return
@@ -512,17 +836,26 @@ pub fn on_hud_2d() needs { marrow.Core, marrow.Input, marrow.Ui, marrow.Save, ma
     defer marrow.state_release<std.Box<LiveState>>(move lease)
     let sl: [LiveState] = std.Box.view_of_mut<LiveState>(mut lease.value)
 
+    drain_menu_actions(mut sl[0u64])
+    poll_pending_config_open(mut sl[0u64])
+
     if sl[0u64].active_view == .None {
+        return
+    }
+    if marrow.Ui.is_screen_suspended() {
+        sl[0u64].was_suspended = true
         return
     }
     if !screen_is_ours() {
         close_all_and_save(mut sl[0u64], false)
         return
     }
+    handle_resume_if_needed(mut sl[0u64])
 
     let shift_down: bool = (marrow.Input.mods_mask() & marrow.MOD_SHIFT) != 0u8
         || marrow.Input.key_down(marrow.KEY_LEFT_SHIFT)
         || marrow.Input.key_down(marrow.KEY_RIGHT_SHIFT)
+    let overlays: PackOverlays = sl[0u64].overlays
 
     if sl[0u64].active_view == .Mods {
         let now_ns: u64 = marrow.Core.monotonic_ns()
@@ -533,6 +866,7 @@ pub fn on_hud_2d() needs { marrow.Core, marrow.Input, marrow.Ui, marrow.Save, ma
             sl[0u64].catalog,
             mut cfg_tmp,
             sl[0u64].labels,
+            overlays,
             shift_down,
             now_ns,
         )
@@ -543,6 +877,9 @@ pub fn on_hud_2d() needs { marrow.Core, marrow.Input, marrow.Ui, marrow.Save, ma
         }
         sl[0u64].mods_ui = move ui_tmp
         sl[0u64].config = move cfg_tmp
+        if res.config_changed {
+            sync_menu_chrome(mut sl[0u64], false)
+        }
         if !res.open_config_mod_id.is_empty() {
             open_mod_config_request(mut sl[0u64], res.open_config_mod_id)
         } else if res.close_requested {
@@ -550,17 +887,24 @@ pub fn on_hud_2d() needs { marrow.Core, marrow.Input, marrow.Ui, marrow.Save, ma
         }
     } else if sl[0u64].active_view == .Options {
         let cfg_tmp: Config = std.mem.replace<Config>(mut sl[0u64].config, config_default())
-        let res: OptionsScreenResult = render_options_screen(mut cfg_tmp, sl[0u64].labels, shift_down)
+        let res: OptionsScreenResult = render_options_screen(mut cfg_tmp, sl[0u64].labels, overlays, shift_down)
         if res.changed {
             config_save(cfg_tmp)
             sl[0u64].config_dirty = false
             if res.relocalize {
                 localize_catalog(mut sl[0u64].catalog, cfg_tmp)
             }
-            catalog_refresh_child_updates(mut sl[0u64].catalog, cfg_tmp)
+            if res.refresh_updates {
+                refresh_catalog_updates(mut sl[0u64].catalog, cfg_tmp)
+            } else {
+                catalog_refresh_child_updates(mut sl[0u64].catalog, cfg_tmp)
+            }
             mods_screen_invalidate(mut sl[0u64].mods_ui)
         }
         sl[0u64].config = move cfg_tmp
+        if res.changed {
+            sync_menu_chrome(mut sl[0u64], false)
+        }
         if res.close_requested {
             close_options_view(mut sl[0u64])
         }

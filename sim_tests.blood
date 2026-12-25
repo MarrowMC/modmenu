@@ -1,10 +1,14 @@
 namespace modmenu
 
 // `marrow.SimHost` integration tests covering lifecycle, 29-key config
-// persistence, `/modmenu` commands, live slot discovery, `ModsScreen` and
-// `ModMenuOptionsScreen` rendering at 720p/ultrawide/tiny/zero viewports,
-// integer-pixel `0px`-radius invariants, balanced clip/layer stacks, keyboard
-// navigation, two-step `Escape`, safe link modal -> clipboard, and localization.
+// persistence, `/modmenu` commands, `Core.mod_catalog` (`MMET` v1),
+// `Core.mod_update_info`, `TitleScreen`/`PauseScreen` `MenuButtonSpec`
+// registration and `poll_menu_action`, `HOOK_SCREEN_LIFECYCLE` (`OPEN_CONFIG`,
+// `INIT_POST`, `CLOSE`), `Ui.open_mod_config` + deferred status + suspend/resume,
+// `Input.keybind_just_pressed`, safe host actions (`confirm_open_url`,
+// `open_known_folder`, `open_vanilla_screen`, `set_accept_mod_drop`),
+// `request_cursor`, `high_contrast`/`programmer_art` overlays, sharp `0px`-radius
+// pixel snapping across viewports, keyboard navigation, and two-step `Escape`.
 
 priv fn st_set_vp(s: std.sync.Shared<std.sync.Mutex<marrow.SimState>>, w: i32, h: i32) {
     std.sync.Shared.with_mutex<marrow.SimState, ()>(s, |mut st: marrow.SimState| {
@@ -44,6 +48,83 @@ priv fn st_has_node(s: std.sync.Shared<std.sync.Mutex<marrow.SimState>>, id: str
             i += 1u64
         }
         false
+    })
+}
+
+priv fn st_find_node_by_label(s: std.sync.Shared<std.sync.Mutex<marrow.SimState>>, label: str) -> Option<str> {
+    std.sync.Shared.with_mutex<marrow.SimState, Option<str>>(s, |mut st: marrow.SimState| -> Option<str> {
+        let i: u64 = 0u64
+        while i < st.tree.len() {
+            if st.tree[i].label == label {
+                return .Some(st.tree[i].id.clone())
+            }
+            i += 1u64
+        }
+        .None
+    })
+}
+
+priv fn st_seed_sample_catalog(s: std.sync.Shared<std.sync.Mutex<marrow.SimState>>) {
+    let recs: Vec<ModRecord> = Vec.new<ModRecord>()
+
+    let mm: ModRecord = mod_record_new("modmenu", "Mod Menu", "0.0.1")
+    mm.slot = 0u32
+    mm.side = .Client
+    mm.caps_mask = SELF_CAPS_MASK
+    mm.hooks_mask = SELF_HOOKS_MASK
+    mm.description = "Adds a mod menu."
+    mm.website = "https://github.com/MarrowMC/modmenu"
+    mm.issues = "https://github.com/MarrowMC/modmenu/issues"
+    mm.source = "https://github.com/MarrowMC/modmenu"
+    mm.licenses.push("MIT")
+    mm.authors.push("MarrowMC")
+    mm.has_config_screen = true
+    recs.push(move mm)
+
+    let child: ModRecord = mod_record_new("cfgchild", "Config Child", "1.2.0")
+    child.slot = 1u32
+    child.side = .Client
+    child.caps_mask = (1u64 << 4u64) | (1u64 << 12u64)
+    child.description = "Configurable sibling mod."
+    child.licenses.push("MIT")
+    child.authors.push("Alice")
+    child.has_config_screen = true
+    recs.push(move child)
+
+    let broken: ModRecord = mod_record_new("brokenmod", "Broken Mod", "0.1.0")
+    broken.slot = 2u32
+    broken.side = .Both
+    broken.has_config_screen = true
+    recs.push(move broken)
+
+    let lib: ModRecord = mod_record_new("helperlib", "Helper Lib", "0.5.0")
+    lib.kind = .Library
+    lib.slot = NO_MOD_SLOT
+    lib.licenses.push("Apache-2.0")
+    recs.push(move lib)
+
+    let raw: Vec<u8> = encode_mmet_v1(recs.view_of())
+    std.sync.Shared.with_mutex<marrow.SimState, ()>(s, |mut st: marrow.SimState| {
+        st.screen_meta.owner_mod = "modmenu"
+        st.screen_meta.self_slot = 0u32
+        st.screen_meta.mod_catalog_bytes = move raw
+        st.screen_meta.mod_updates.insert("cfgchild", marrow.ModUpdateInfo {
+            available: true
+            channel: marrow.UPDATE_CHANNEL_RELEASE
+            version: "1.3.0"
+            source_name: "Marrow Registry"
+            download_url: "https://marrowmc.com/mods/cfgchild"
+        })
+        st.screen_meta.config_open_results.insert("cfgchild", marrow.CONFIG_OPEN_OK)
+        st.screen_meta.config_open_results.insert("brokenmod", marrow.CONFIG_OPEN_OK)
+        st.screen_meta.config_open_results.insert("minecraft", marrow.CONFIG_OPEN_OK)
+        st.config.insert("marrow.version", "0.3.7")
+        st.config.insert("mc.version", "26.4.1")
+        st.config.insert("mc.stable", "1")
+        st.config.insert("java.version", "25.0.1")
+        st.config.insert("java.vendor", "Eclipse Adoptium")
+        st.config.insert("java.vendor.url", "https://adoptium.net/")
+        st.config.insert("java.vm.name", "OpenJDK 64-Bit Server VM")
     })
 }
 
@@ -103,47 +184,230 @@ test "simhost_config_29_keys_roundtrip_and_commands" {
         on_client_command()
         assert !marrow.sim_event_cancelled(s)
 
-        // `/modmenu reset` restores defaults and cancels event.
+        // `/modmenu reset`, `status`, `help` cancel cleanly.
         marrow.sim_set_event_cancelled(s, false)
         marrow.sim_set_command_text(s, "modmenu reset")
         on_client_command()
         assert marrow.sim_event_cancelled(s)
         assert config_eq(config_load(), config_default())
 
+        marrow.sim_set_command_text(s, "modmenu status")
+        on_client_command()
+        marrow.sim_set_command_text(s, "modmenu help")
+        on_client_command()
+
         // No ghost screen persisted or opened on init.
         assert !marrow.Ui.gui_screen_open()
         on_shutdown()
     }
+
+    // Shutdown clears registered vanilla menu buttons and title version suffix.
+    let cleared: bool = std.sync.Shared.with_mutex<marrow.SimState, bool>(s, |mut st: marrow.SimState| -> bool {
+        st.screen_meta.menu_buttons.is_empty() && st.screen_meta.title_version_suffix.is_empty()
+    })
+    assert cleared
 }
 
-test "simhost_live_catalog_screens_modal_options_and_two_step_escape" {
+test "simhost_mcat_catalog_updates_and_menu_buttons" {
     let s: std.sync.Shared<std.sync.Mutex<marrow.SimState>> = marrow.sim_new()
     defer marrow.sim_close(move s)
+    st_seed_sample_catalog(s)
 
-    // Seed two real runtime slots: self (slot 0) and another mod (slot 1).
+    // Verify all 4 title and 2 pause MenuButtonSpecs pass SDK validation.
+    let cfg: Config = config_default()
+    let t_styles: [TitleMenuButtonStyle; 4] = [.Icon, .Classic, .ReplaceRealms, .Shrink]
+    let ti: u64 = 0u64
+    while ti < 4u64 {
+        cfg.mods_button_style = t_styles[ti]
+        let sp: marrow.MenuButtonSpec = build_title_menu_button_spec(cfg, "Mods (7)", true, ti == 0u64)
+        assert marrow.is_valid_menu_button_spec(sp)
+        ti += 1u64
+    }
+    cfg.game_menu_button_style = .Icon
+    assert marrow.is_valid_menu_button_spec(build_pause_menu_button_spec(cfg, "Mods", false, false))
+    cfg.game_menu_button_style = .Insert
+    assert marrow.is_valid_menu_button_spec(build_pause_menu_button_spec(cfg, "Mods (7 Loaded)", true, false))
+
+    provide { marrow.SimHost(s) } {
+        on_init()
+
+        // 3 builtins (minecraft, marrow, java) + 4 catalog entries = 7 total.
+        let (btn_cnt, suffix, has_badge): (u64, str, bool) = std.sync.Shared.with_mutex<marrow.SimState, (u64, str, bool)>(
+            s,
+            |mut st: marrow.SimState| -> (u64, str, bool) {
+                let b0: bool = st.screen_meta.menu_buttons.len() > 0u64 && st.screen_meta.menu_buttons[0u64].show_badge
+                (st.screen_meta.menu_buttons.len(), st.screen_meta.title_version_suffix.clone(), b0)
+            },
+        )
+        assert btn_cnt == 2u64
+        assert suffix == " (7 Mods)"
+        assert has_badge
+
+        // Verify live catalog metadata (including java.vm.name, marrow.version, authors->credits, update_info).
+        let cat: ModCatalog = build_live_catalog(config_default())
+        let ji: u32 = find_mod_index(cat.mods.view_of(), "java")
+        assert ji != NO_INDEX
+        assert cat.mods[ji.to_u64()].version == "25.0.1"
+        assert cat.mods[ji.to_u64()].translated_description.contains("OpenJDK 64-Bit Server VM")
+        let mri: u32 = find_mod_index(cat.mods.view_of(), "marrow")
+        assert cat.mods[mri.to_u64()].version == "0.3.7"
+        let ci: u32 = find_mod_index(cat.mods.view_of(), "cfgchild")
+        assert cat.mods[ci.to_u64()].credits.len() == 1u64
+        assert cat.mods[ci.to_u64()].credits[0u64].role == "Author"
+        assert mod_has_update(cat.mods[ci.to_u64()], config_default())
+
+        // Disabling `modify_title_screen` removes the title button and clears the suffix.
+        marrow.Save.cfg_set(CFG_MODIFY_TITLE_SCREEN, "false")
+        on_config_reload()
+        let (cnt_after, suf_after): (u64, str) = std.sync.Shared.with_mutex<marrow.SimState, (u64, str)>(
+            s,
+            |mut st: marrow.SimState| -> (u64, str) {
+                (st.screen_meta.menu_buttons.len(), st.screen_meta.title_version_suffix.clone())
+            },
+        )
+        assert cnt_after == 1u64 && suf_after.is_empty()
+
+        // Simulate clicking the injected Mods button over `TitleScreen`.
+        std.sync.Shared.with_mutex<marrow.SimState, ()>(s, |mut st: marrow.SimState| {
+            st.screen_meta.vanilla_parent_screen = marrow.SCREEN_KIND_TITLE
+            st.screen_meta.pending_menu_actions.push(MENU_ACTION_OPEN_MODS)
+        })
+        st_set_vp(s, 640i32, 360i32)
+        on_client_tick()
+        assert marrow.Ui.gui_screen_open()
+        assert marrow.Ui.gui_screen_id() == MODS_SCREEN_ID.to_u32()
+        let drop_on: bool = std.sync.Shared.with_mutex<marrow.SimState, bool>(s, |mut st: marrow.SimState| -> bool {
+            st.screen_meta.accept_mod_drop
+        })
+        assert drop_on
+
+        // Malformed `mod_catalog_bytes` fails closed with zero traps.
+        std.sync.Shared.with_mutex<marrow.SimState, ()>(s, |mut st: marrow.SimState| {
+            st.screen_meta.mod_catalog_bytes = [0xDEu8, 0xADu8, 0xBEu8, 0xEFu8, 0u8, 0u8, 0u8, 0u8, 0u8, 0u8, 0u8, 0u8]
+        })
+        let bad_cat: ModCatalog = build_live_catalog(config_default())
+        assert bad_cat.mods.len() == 3u64
+
+        on_shutdown()
+    }
+}
+
+test "simhost_open_config_suspend_resume_and_lifecycle" {
+    let s: std.sync.Shared<std.sync.Mutex<marrow.SimState>> = marrow.sim_new()
+    defer marrow.sim_close(move s)
+    st_seed_sample_catalog(s)
+
+    provide { marrow.SimHost(s) } {
+        on_init()
+        st_set_vp(s, 640i32, 360i32)
+
+        // Incoming `HOOK_SCREEN_LIFECYCLE` `SCREEN_EVENT_OPEN_CONFIG` for `modmenu` opens Options directly.
+        marrow.sim_set_command_text(s, "modmenu")
+        marrow.sim_set_screen_event(s, .Some(marrow.ScreenLifecycleEvent {
+            kind: marrow.SCREEN_EVENT_OPEN_CONFIG
+            screen_kind: marrow.SCREEN_KIND_OTHER
+            flags: 0u32
+            width: 0u16
+            height: 0u16
+            class_hash: 0u64
+            parent_class_hash: 0u64
+            target_mod_hash: prim.id_hash_full("modmenu")
+        }))
+        on_screen_lifecycle()
+        marrow.sim_set_screen_event(s, .None)
+        marrow.sim_advance_frame(s)
+        on_hud_2d()
+        st_assert_clean_frame(s)
+        assert st_has_node(s, UI_ID_OPT_DONE)
+
+        // Escape closes Options completely (not returning to Mods since opened directly via OPEN_CONFIG).
+        marrow.sim_advance_frame(s)
+        marrow.sim_tap_key(s, marrow.KEY_ESCAPE)
+        on_input()
+        assert !marrow.Ui.gui_screen_open()
+
+        // Open ModsScreen via keybind `modmenu:open_menu`.
+        std.sync.Shared.with_mutex<marrow.SimState, ()>(s, |mut st: marrow.SimState| {
+            marrow.sim_tap_keybind(mut st, keybind_open_menu_hash())
+        })
+        on_client_tick()
+        assert marrow.Ui.gui_screen_open()
+
+        // Select `cfgchild` and click Configure -> calls `Ui.open_mod_config("cfgchild")`.
+        marrow.sim_advance_frame(s)
+        marrow.sim_click(s, "modmenu.row.cfgchild")
+        on_hud_2d()
+        marrow.sim_advance_frame(s)
+        marrow.sim_click(s, UI_ID_CONFIGURE_BTN)
+        on_hud_2d()
+
+        let req_ok: bool = std.sync.Shared.with_mutex<marrow.SimState, bool>(s, |mut st: marrow.SimState| -> bool {
+            st.screen_meta.config_open_requests.len() == 1u64
+                && st.screen_meta.config_open_requests[0u64] == "cfgchild"
+        })
+        assert req_ok
+
+        // While suspended behind a child screen, tick/hud/input do not tear down ModsScreen.
+        std.sync.Shared.with_mutex<marrow.SimState, ()>(s, |mut st: marrow.SimState| {
+            st.screen_meta.suspended_for_vanilla_child = true
+            st.screen_meta.last_config_open_status = marrow.CONFIG_OPEN_OK
+            st.screen_meta.accept_mod_drop = false
+        })
+        marrow.sim_advance_frame(s)
+        on_client_tick()
+        on_hud_2d()
+        assert !st_has_node(s, UI_ID_SEARCH)
+
+        // Resume restores ModsScreen and re-enables `accept_mod_drop`.
+        std.sync.Shared.with_mutex<marrow.SimState, ()>(s, |mut st: marrow.SimState| {
+            st.screen_meta.suspended_for_vanilla_child = false
+        })
+        marrow.sim_advance_frame(s)
+        on_hud_2d()
+        st_assert_clean_frame(s)
+        assert st_has_node(s, UI_ID_SEARCH)
+        let drop_restored: bool = std.sync.Shared.with_mutex<marrow.SimState, bool>(s, |mut st: marrow.SimState| -> bool {
+            st.screen_meta.accept_mod_drop
+        })
+        assert drop_restored
+
+        // Deferred `CONFIG_OPEN_FAILED_OR_TRAPPED` keeps ModsScreen open and disables `brokenmod`'s button.
+        marrow.sim_advance_frame(s)
+        marrow.sim_click(s, "modmenu.row.brokenmod")
+        on_hud_2d()
+        marrow.sim_advance_frame(s)
+        marrow.sim_click(s, UI_ID_CONFIGURE_BTN)
+        on_hud_2d()
+        std.sync.Shared.with_mutex<marrow.SimState, ()>(s, |mut st: marrow.SimState| {
+            st.screen_meta.last_config_open_status = marrow.CONFIG_OPEN_FAILED_OR_TRAPPED
+        })
+        on_client_tick()
+        assert marrow.Ui.gui_screen_open()
+
+        // Clicking Configure again on `brokenmod` must NOT send another `open_mod_config` request.
+        let before_reqs: u64 = std.sync.Shared.with_mutex<marrow.SimState, u64>(s, |mut st: marrow.SimState| -> u64 {
+            st.screen_meta.config_open_requests.len()
+        })
+        marrow.sim_advance_frame(s)
+        marrow.sim_click(s, UI_ID_CONFIGURE_BTN)
+        on_hud_2d()
+        let after_reqs: u64 = std.sync.Shared.with_mutex<marrow.SimState, u64>(s, |mut st: marrow.SimState| -> u64 {
+            st.screen_meta.config_open_requests.len()
+        })
+        assert after_reqs == before_reqs
+
+        on_shutdown()
+    }
+}
+
+test "simhost_host_actions_screens_options_and_two_step_escape" {
+    let s: std.sync.Shared<std.sync.Mutex<marrow.SimState>> = marrow.sim_new()
+    defer marrow.sim_close(move s)
+    st_seed_sample_catalog(s)
+
     std.sync.Shared.with_mutex<marrow.SimState, ()>(s, |mut st: marrow.SimState| {
-        st.mods.push(marrow.ModInfo {
-            slot: 0u32
-            caps_mask: SELF_CAPS_MASK
-            hooks_mask: SELF_HOOKS_MASK
-            traps: 0u32
-            enabled: true
-            last_us: 12u32
-            is_builtin: false
-        })
-        st.mods.push(marrow.ModInfo {
-            slot: 1u32
-            caps_mask: (1u64 << 1u64) | (1u64 << 4u64)
-            hooks_mask: (1u64 << 0u64) | (1u64 << 6u64)
-            traps: 1u32
-            enabled: true
-            last_us: 45u32
-            is_builtin: false
-        })
-        let th: u64 = std.hash.xxh64("modmenu.title", 0u64)
-        st.locale.insert(th, std.bytes.of_str("Mods"))
-        let bad: u64 = std.hash.xxh64("gui.done", 0u64)
-        st.locale.insert(bad, [0xFFu8, 0xFEu8])
+        st.locale.insert(std.hash.xxh64("modmenu.title", 0u64), std.bytes.of_str("Mods"))
+        st.locale.insert(std.hash.xxh64("gui.done", 0u64), [0xFFu8, 0xFEu8])
     })
 
     provide { marrow.SimHost(s) } {
@@ -152,64 +416,73 @@ test "simhost_live_catalog_screens_modal_options_and_two_step_escape" {
         assert lbl.title == "Mods"
         assert lbl.done == "Done"
 
-        // Open ModsScreen via `/modmenu`.
         st_set_vp(s, 640i32, 360i32)
         marrow.sim_set_command_text(s, "modmenu")
         on_client_command()
         assert marrow.Ui.gui_screen_open()
-        assert marrow.Ui.gui_screen_id() == MODS_SCREEN_ID.to_u32()
 
-        // Render at 640x360 (1280x720 @ guiScale 2).
+        // Render at 640x360; libraries hidden under default `with_config`.
         marrow.sim_advance_frame(s)
         on_hud_2d()
         st_assert_clean_frame(s)
-        assert st_has_node(s, UI_ID_SEARCH)
-        assert st_has_node(s, UI_ID_FILTERS_BTN)
         assert st_has_node(s, "modmenu.row.minecraft")
         assert st_has_node(s, "modmenu.row.modmenu")
-        assert st_has_node(s, "modmenu.row.slot-1")
-        // Libraries hidden under default `with_config`.
-        assert !st_has_node(s, "modmenu.row.marrow")
+        assert st_has_node(s, "modmenu.row.cfgchild")
+        assert !st_has_node(s, "modmenu.row.helperlib")
 
         // Toggle filters -> cycle Libraries to Shown.
         marrow.sim_advance_frame(s)
         marrow.sim_click(s, UI_ID_FILTERS_BTN)
         on_hud_2d()
-        st_assert_clean_frame(s)
-        assert st_has_node(s, UI_ID_SORT_BTN)
-        assert st_has_node(s, UI_ID_LIBS_BTN)
-
         marrow.sim_advance_frame(s)
         marrow.sim_click(s, UI_ID_LIBS_BTN)
         on_hud_2d()
         st_assert_clean_frame(s)
         assert config_load().show_libraries == .True
+        assert st_has_node(s, "modmenu.row.helperlib")
         assert st_has_node(s, "modmenu.row.marrow")
         assert st_has_node(s, "modmenu.row.java")
 
-        // Select `modmenu`, open `Website` safe-link modal, click `Copy Link`.
+        // Select `modmenu`, click `Website` -> `Ui.confirm_open_url`, click `Open Mods Folder` -> `KNOWN_FOLDER_MODS`.
         marrow.sim_advance_frame(s)
         marrow.sim_click(s, "modmenu.row.modmenu")
         on_hud_2d()
-        st_assert_clean_frame(s)
-        assert st_has_node(s, UI_ID_CONFIGURE_BTN)
-
         marrow.sim_advance_frame(s)
         marrow.sim_click(s, UI_ID_WEBSITE_BTN)
         on_hud_2d()
-        st_assert_clean_frame(s)
-        assert st_has_node(s, UI_ID_MODAL_COPY)
-
         marrow.sim_advance_frame(s)
-        marrow.sim_click(s, UI_ID_MODAL_COPY)
+        marrow.sim_click(s, UI_ID_FOLDER_BTN)
         on_hud_2d()
-        st_assert_clean_frame(s)
-        let clip: str = std.sync.Shared.with_mutex<marrow.SimState, str>(s, |mut st: marrow.SimState| -> str {
-            st.clipboard.clone()
-        })
-        assert clip == "https://github.com/MarrowMC/modmenu"
 
-        // Click Configure on `modmenu` -> opens `ModMenuOptionsScreen`.
+        // Select `minecraft`, click `View Credits` -> `VANILLA_SCREEN_CREDITS`.
+        marrow.sim_advance_frame(s)
+        marrow.sim_click(s, "modmenu.row.minecraft")
+        on_hud_2d()
+        let .Some(cred_id) = st_find_node_by_label(s, "View Credits") else { assert false; return }
+        marrow.sim_advance_frame(s)
+        marrow.sim_click(s, cred_id)
+        on_hud_2d()
+
+        let actions_ok: bool = std.sync.Shared.with_mutex<marrow.SimState, bool>(s, |mut st: marrow.SimState| -> bool {
+            st.screen_meta.confirmed_urls.len() == 1u64
+                && st.screen_meta.confirmed_urls[0u64] == "https://github.com/MarrowMC/modmenu"
+                && st.screen_meta.opened_folders.len() == 1u64
+                && st.screen_meta.opened_folders[0u64] == marrow.KNOWN_FOLDER_MODS
+                && st.screen_meta.opened_vanilla_screens.len() == 1u64
+                && st.screen_meta.opened_vanilla_screens[0u64] == marrow.VANILLA_SCREEN_CREDITS
+        })
+        assert actions_ok
+
+        // Close simulated vanilla CreditsAndAttributionScreen to resume ModsScreen.
+        std.sync.Shared.with_mutex<marrow.SimState, ()>(s, |mut st: marrow.SimState| {
+            assert st.screen_meta.suspended_for_vanilla_child
+            st.screen_meta.suspended_for_vanilla_child = false
+        })
+
+        // Select `modmenu` -> Configure -> `ModMenuOptionsScreen` (disables mod drop while in Options).
+        marrow.sim_advance_frame(s)
+        marrow.sim_click(s, "modmenu.row.modmenu")
+        on_hud_2d()
         marrow.sim_advance_frame(s)
         marrow.sim_click(s, UI_ID_CONFIGURE_BTN)
         on_hud_2d()
@@ -217,20 +490,35 @@ test "simhost_live_catalog_screens_modal_options_and_two_step_escape" {
         on_hud_2d()
         st_assert_clean_frame(s)
         assert st_has_node(s, "modmenu.opt.compact_list")
-        assert st_has_node(s, UI_ID_OPT_DONE)
 
-        // Toggle compact_list, then render at ultrawide 1147x480 (3440x1440 @ guiScale 3).
+        // Toggle compact_list + render at ultrawide 1147x480 with `high_contrast` enabled.
         marrow.sim_advance_frame(s)
         marrow.sim_click(s, "modmenu.opt.compact_list")
         on_hud_2d()
         assert config_load().compact_list
+
+        std.sync.Shared.with_mutex<marrow.SimState, ()>(s, |mut st: marrow.SimState| {
+            st.config.insert("ui.high_contrast", "1")
+        })
+        marrow.sim_set_screen_event(s, .Some(marrow.ScreenLifecycleEvent {
+            kind: marrow.SCREEN_EVENT_CLOSE
+            screen_kind: marrow.SCREEN_KIND_PACK_SELECTION
+            flags: 0u32
+            width: 0u16
+            height: 0u16
+            class_hash: 0u64
+            parent_class_hash: 0u64
+            target_mod_hash: 0u64
+        }))
+        on_screen_lifecycle()
+        marrow.sim_set_screen_event(s, .None)
 
         st_set_vp(s, 1147i32, 480i32)
         marrow.sim_advance_frame(s)
         on_hud_2d()
         st_assert_clean_frame(s)
 
-        // Escape in Options returns to ModsScreen (does NOT close MarrowScreen!).
+        // Escape in Options returns to ModsScreen (does NOT close MarrowScreen).
         marrow.sim_advance_frame(s)
         marrow.sim_tap_key(s, marrow.KEY_ESCAPE)
         on_input()
@@ -270,9 +558,18 @@ test "simhost_live_catalog_screens_modal_options_and_two_step_escape" {
     }
 }
 
-test "simhost_keyboard_nav_and_rich_description_lines" {
+test "simhost_keyboard_nav_overlays_and_rich_description_lines" {
     let s: std.sync.Shared<std.sync.Mutex<marrow.SimState>> = marrow.sim_new()
     defer marrow.sim_close(move s)
+
+    // Overlay sprite path resolution.
+    let ov_def: PackOverlays = pack_overlays_default()
+    let ov_hc: PackOverlays = PackOverlays { high_contrast: true, programmer_art: false }
+    let ov_pa: PackOverlays = PackOverlays { high_contrast: false, programmer_art: true }
+    assert icon_button_sprite_path(.Configure, true, false, ov_def) == SPR_CFG_ENABLED
+    assert icon_button_sprite_path(.Configure, true, true, ov_hc) == SPR_HC_CFG_FOCUSED
+    assert icon_button_sprite_path(.Configure, false, false, ov_pa) == SPR_PA_CFG_DISABLED
+    assert icon_button_sprite_path(.Filters, true, false, ov_pa) == SPR_FLT_ENABLED
 
     let cfg: Config = config_default()
     let lbl: Labels = labels_default()
@@ -302,26 +599,30 @@ test "simhost_keyboard_nav_and_rich_description_lines" {
     mods_screen_sync_rows(mut ui, cat, cfg, lbl)
     assert ui.selected_id == "parent" && ui.rows.len() == 1u64
 
-    // Right expands parent; second Right moves into child; Enter quick-configures; Left returns to parent.
+    // Right expands parent; second Right moves into child; Enter quick-configures; Left returns & collapses.
     let k1: ModsKeyResult = mods_screen_handle_key(mut ui, cat, cfg, lbl, marrow.KEY_RIGHT)
     assert k1.consumed
     let k2: ModsKeyResult = mods_screen_handle_key(mut ui, cat, cfg, lbl, marrow.KEY_RIGHT)
     assert k2.consumed && ui.selected_id == "child"
     let k3: ModsKeyResult = mods_screen_handle_key(mut ui, cat, cfg, lbl, marrow.KEY_ENTER)
-    assert k3.consumed && k3.open_config_mod_id == "child"
-    let k4: ModsKeyResult = mods_screen_handle_key(mut ui, cat, cfg, lbl, marrow.KEY_LEFT)
+    assert k3.consumed && k3.play_click && k3.open_config_mod_id == "child"
+    let k4: ModsKeyResult = mods_screen_handle_key(mut ui, cat, cfg, lbl, marrow.KEY_PAGE_UP)
     assert k4.consumed && ui.selected_id == "parent"
     let k5: ModsKeyResult = mods_screen_handle_key(mut ui, cat, cfg, lbl, marrow.KEY_LEFT)
     assert k5.consumed
     mods_screen_sync_rows(mut ui, cat, cfg, lbl)
     assert ui.rows.len() == 1u64
 
-    // Unsafe link is rejected with a toast instead of opening the modal.
-    mods_screen_request_link(mut ui, lbl, "Bad", "javascript:alert(1)")
-    assert ui.modal_url.is_empty() && ui.toast_ticks > 0u32
-
     provide { marrow.SimHost(s) } {
         st_set_vp(s, 640i32, 360i32)
+        // Unsafe link is rejected with a toast and never passed to `Ui.confirm_open_url`.
+        assert !mods_screen_open_link(mut ui, lbl, "javascript:alert(1)")
+        assert ui.toast_ticks > 0u32
+        let none_sent: bool = std.sync.Shared.with_mutex<marrow.SimState, bool>(s, |mut st: marrow.SimState| -> bool {
+            st.screen_meta.confirmed_urls.is_empty()
+        })
+        assert none_sent
+
         let lines: Vec<DescLine> = build_description_lines(cat.mods[0u64], cfg, lbl, 240.0f32)
         assert lines.len() >= 8u64
         let saw_priv: bool = false

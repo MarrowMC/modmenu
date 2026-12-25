@@ -2,8 +2,7 @@ namespace modmenu
 
 // Localization loader and formatters backed by `marrow.Assets.localize` with
 // complete built-in English fallbacks so zero raw translation keys are ever shown.
-// Active non-English locale and vanilla `Language.getInstance()` fallback await
-// Marrow core `GAP-MM-07` (shared with `GAP-TOP-07`).
+// Reads active-locale `MLOC` v2 / `MLC2` and vanilla `Language.getInstance()` entries.
 
 priv const LOC_MAX_BYTES: u64 = 2048u64
 
@@ -171,24 +170,12 @@ pub struct Labels {
     pub status_disabled: str
     /// `modmenu.status.traps`
     pub status_traps: str
-    /// `modmenu.link.modal.title`
-    pub link_modal_title: str
-    /// `modmenu.link.modal.note`
-    pub link_modal_note: str
-    /// `modmenu.link.modal.copy`
-    pub link_modal_copy: str
-    /// `modmenu.link.modal.cancel`
-    pub link_modal_cancel: str
-    /// `modmenu.link.copied`
-    pub link_copied: str
     /// `modmenu.link.invalid`
     pub link_invalid: str
-    /// `modmenu.folder.unavailable`
-    pub folder_unavailable: str
-    /// `modmenu.credits.unavailable`
-    pub credits_unavailable: str
-    /// `modmenu.meta.partialNote`
-    pub partial_note: str
+    /// `modmenu.link.failed`
+    pub link_failed: str
+    /// `modmenu.folder.failed`
+    pub folder_failed: str
     /// `modmenu.update.offlineNote`
     pub update_offline_note: str
     /// `modmenu.empty`
@@ -409,16 +396,10 @@ pub fn labels_default() -> Labels {
         status_quarantined: "Quarantined after runtime traps (%s recorded)."
         status_disabled: "Disabled in the Marrow runtime."
         status_traps: "Runtime traps recorded: %s"
-        link_modal_title: "External Link"
-        link_modal_note: "Direct browser opening awaits Marrow Core confirmation dialog support. Copy the address below to open it yourself."
-        link_modal_copy: "Copy Link"
-        link_modal_cancel: "Cancel"
-        link_copied: "Copied link to clipboard."
         link_invalid: "Blocked unsafe or malformed link."
-        folder_unavailable: "Opening the mods folder directly awaits Marrow Core safe-folder support."
-        credits_unavailable: "Opening vanilla Credits awaits Marrow Core screen-stack support."
-        partial_note: "Slot metadata only (SDK 0.3.6)"
-        update_offline_note: "Update checks stay offline until Marrow Core exposes host-cached registry metadata (no direct internet access)."
+        link_failed: "Could not open link confirmation dialog."
+        folder_failed: "Could not open the mods folder."
+        update_offline_note: "Reads cached updates from .marrow/update-cache.json without direct internet access."
         empty_list: "No matching mods found."
         loaded: "(%s Loaded)"
         loaded_short: "(%s)"
@@ -551,15 +532,9 @@ pub fn labels_load() -> Labels needs { marrow.Assets } {
         status_quarantined: localize_or("modmenu.status.quarantined", d.status_quarantined)
         status_disabled: localize_or("modmenu.status.disabled", d.status_disabled)
         status_traps: localize_or("modmenu.status.traps", d.status_traps)
-        link_modal_title: localize_or("modmenu.link.modal.title", d.link_modal_title)
-        link_modal_note: localize_or("modmenu.link.modal.note", d.link_modal_note)
-        link_modal_copy: localize_or("modmenu.link.modal.copy", d.link_modal_copy)
-        link_modal_cancel: localize_or("modmenu.link.modal.cancel", d.link_modal_cancel)
-        link_copied: localize_or("modmenu.link.copied", d.link_copied)
         link_invalid: localize_or("modmenu.link.invalid", d.link_invalid)
-        folder_unavailable: localize_or("modmenu.folder.unavailable", d.folder_unavailable)
-        credits_unavailable: localize_or("modmenu.credits.unavailable", d.credits_unavailable)
-        partial_note: localize_or("modmenu.meta.partialNote", d.partial_note)
+        link_failed: localize_or("modmenu.link.failed", d.link_failed)
+        folder_failed: localize_or("modmenu.folder.failed", d.folder_failed)
         update_offline_note: localize_or("modmenu.update.offlineNote", d.update_offline_note)
         empty_list: localize_or("modmenu.empty", d.empty_list)
         loaded: localize_or("modmenu.loaded", d.loaded)
