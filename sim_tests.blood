@@ -324,6 +324,7 @@ test "simhost_open_config_suspend_resume_and_lifecycle" {
         marrow.sim_advance_frame(s)
         marrow.sim_tap_key(s, marrow.KEY_ESCAPE)
         on_input()
+        marrow.sim_advance_frame(s)
         assert !marrow.Ui.gui_screen_open()
 
         // Open ModsScreen via keybind `modmenu:open_menu`.
@@ -552,6 +553,7 @@ test "simhost_host_actions_screens_options_and_two_step_escape" {
         marrow.sim_advance_frame(s)
         marrow.sim_tap_key(s, marrow.KEY_ESCAPE)
         on_input()
+        marrow.sim_advance_frame(s)
         assert !marrow.Ui.gui_screen_open()
 
         on_shutdown()
