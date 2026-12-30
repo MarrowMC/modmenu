@@ -561,6 +561,8 @@ test "client_command_parser" {
     assert parse_client_command("modmenu reload") == .Reload
     assert parse_client_command("modmenu reset") == .Reset
     assert parse_client_command("modmenu status") == .Status
+    assert parse_client_command("modmenu help") == .Help
+    assert parse_client_command("/modmenu help") == .Help
     assert parse_client_command("modmenu unknown") == .Help
     assert parse_client_command("modmenu2") == .Ignore
     assert parse_client_command("gamemode creative") == .Ignore
