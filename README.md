@@ -22,7 +22,7 @@ An **unofficial Marrow port** of [TerraformersMC/ModMenu](https://github.com/Ter
 - **Minecraft:** `26.4.1` (standalone vanilla with Marrow; no Fabric, Quilt, Forge, NeoForge, or Mixin).
 - **Marrow:** Requires Marrow `v0.3.8+` (post-`v0.3.7` `main` `a7483680`+, `SDK_SCHEMA_HASH = 0x6406B20C1156427D`, including `MarrowMC/marrow#608`).
 - **Non-ASCII font glyphs:** All 71 translations resolve via `MLOC` v2, though Marrow's live `UiContext` currently leaves its Unicode font atlas disabled, so accented characters (such as German umlauts) render as `?` until enabled in Marrow core.
-- **Command tab-completion:** Optional Brigadier tab-completion for `/modmenu` is deferred to `v0.0.2`.
+- **Command tab-completion:** Declarative `commands:` metadata (`MCMD` v1, `side: .Client`) in `marrow.blood` registers Brigadier tab-completion for `/modmenu` and its six subcommands.
 
 ## Build and Test
 

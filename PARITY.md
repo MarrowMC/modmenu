@@ -3,7 +3,7 @@
 - **Mod ID / Repo:** `modmenu` (`https://github.com/MarrowMC/modmenu`)
 - **Upstream:** `TerraformersMC/ModMenu` `v22.0.0-rc.3` (branch `26.4`, commit `81db609420eef64418b83971da2e6c0ef0c10d2f`, `MIT`)
 - **Target:** Standalone vanilla Minecraft `26.4.1` on Marrow (`snap-a7483680`, `marrow 0.3.7` post-release / `v0.3.8` line, `SDK_SCHEMA_HASH = 0x6406B20C1156427D`)
-- **Status:** `SHIPPED` (`v0.0.1`, 101/101 rows `done`, 0 remaining, 0 blocked)
+- **Status:** `SHIPPED` (`v0.0.2`, 101/101 rows `done`, 0 remaining, 0 blocked)
 
 ## Upstream Surface Counts (N/A Check)
 
@@ -16,7 +16,7 @@
 | Networking (C2S / S2C) | 0 | Client-only; update info reads offline host-cached `MUP1` via `Core.mod_update_info` (zero `NetRaw`) |
 | Screens | 2 (+ 4 vanilla screens) | `ModsScreen`, `ModMenuOptionsScreen` (+ `ConfirmLinkScreen`, `ConfirmScreen`, `OptionsScreen`, `CreditsAndAttributionScreen`) |
 | Keybinds | 1 | `key.modmenu.open_menu` (unbound by default, `KeyMapping.Category.MISC`) |
-| Commands | 0 upstream (+ 1 Marrow) | `/modmenu [open\|config\|reload\|reset\|status\|help]` client command (optional Brigadier tab-complete deferred to `v0.0.2`) |
+| Commands | 0 upstream (+ 1 Marrow) | `/modmenu [open\|config\|reload\|reset\|status\|help]` client command (with declarative `commands:` `MCMD` v1 Brigadier tab-completion) |
 | Config options | 29 | 21 UI-visible + 8 `@FileOnlyConfig` (persisted in `config/modmenu.bcfg`) |
 | Translations | 71 | All 71 `assets/modmenu/lang/*.json` files included (`en_us.json`: 195 keys; `mloc2`: 10,833 entries) |
 | Textures / Sprites | 36 PNGs | 29 upstream MIT PNGs (`fabric.png` excluded) + 6 exact 16x16 center crops (`mods_16`, `mods_16_hc`) + 1 MIT `marrow_icon.png` (107 total assets) |
@@ -90,7 +90,7 @@
 | `API-03` | Modpack badge attachment (`attachModpackBadges`, excluding builtins) | `ModMenuApi` | `done` | Mapped to `MMET` v1 `badges_mask` / `.Pack` membership with builtin guard |
 | `API-04` | `createModsButtonText` helper | `ModMenuApi` | `done` | `create_mods_button_text` in `search.blood` |
 | `KEY-01` | `key.modmenu.open_menu` (unbound, `MISC`, rebindable in Controls) | `ModMenuEventHandler` | `done` | Registered via `TBL_KEYBIND` (`mcnt: 1`); verified live in `Options -> Controls -> Key Binds` (`22_keybinds_720p.png`) and triggered with `M` |
-| `CMD-01` | `/modmenu [open\|config\|reload\|reset\|status\|help]` client command | Marrow addition | `done` | Zero-alloc parser, `HOOK_CLIENT_COMMAND`, deferred open after `ChatScreen` (Brigadier tab-complete deferred to `v0.0.2`) |
+| `CMD-01` | `/modmenu [open\|config\|reload\|reset\|status\|help]` client command | Marrow addition | `done` | Zero-alloc parser, `HOOK_CLIENT_COMMAND`, deferred open after `ChatScreen`, and declarative `commands:` (`MCMD` v1, `side: .Client`) Brigadier tab-completion in `marrow.blood` |
 | `ACT-01` | User-confirmed external URL open (`ConfirmLinkScreen`) | `ModsScreen`, `LinkEntry` | `done` | `Ui.confirm_open_url`; verified live in `07_confirm_link_720p.png` (clean cancel back to `ModsScreen`) |
 | `ACT-02` | `mailto:` author contact confirmation | `MailableContactEntry` | `done` | Scheme-validated and routed through `Ui.confirm_open_url` |
 | `ACT-03` | `Open Mods Folder` button (`Blaze3D.openPath`) | `ModsScreen` | `done` | `Ui.open_known_folder(KNOWN_FOLDER_MODS)`; verified live (headless-safe, zero `Fs`/`Process`) |

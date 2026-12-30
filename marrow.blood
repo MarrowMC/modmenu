@@ -31,5 +31,20 @@ Mod {
     namespaces: ["modmenu"]
     caps: [.Input, .Hud, .Assets, .Save]
     hooks: [.Init, .Shutdown, .ClientTick, .Hud2d, .Input, .ConfigReload, .ClientCommand, .ScreenLifecycle]
+    commands: [
+        Command {
+            name: "modmenu"
+            side: .Client
+            executable: true
+            children: [
+                "open",
+                "config",
+                "reload",
+                "reset",
+                "status",
+                "help"
+            ]
+        }
+    ]
     deps: []
 }
