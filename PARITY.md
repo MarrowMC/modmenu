@@ -3,7 +3,7 @@
 - **Mod ID / Repo:** `modmenu` (`https://github.com/MarrowMC/modmenu`)
 - **Upstream:** `TerraformersMC/ModMenu` `v22.0.0-rc.3` (branch `26.4`, commit `81db609420eef64418b83971da2e6c0ef0c10d2f`, `MIT`)
 - **Target:** Standalone vanilla Minecraft `26.4.1` on Marrow (`snap-a7483680`, `marrow 0.3.7` post-release / `v0.3.8` line, `SDK_SCHEMA_HASH = 0x6406B20C1156427D`)
-- **Status:** `SHIPPED` (`v0.0.2`, 101/101 rows `done`, 0 remaining, 0 blocked)
+- **Status:** `SHIPPED` (`v0.0.3`, 101/101 rows `done`, 0 remaining, 0 blocked)
 
 ## Upstream Surface Counts (N/A Check)
 
