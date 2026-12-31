@@ -94,6 +94,9 @@ pub struct LiveState {
     pub return_to_mods: bool
     /// `true` while our `MarrowScreen` was suspended beneath a child mod or vanilla screen.
     pub was_suspended: bool
+    /// `true` after a child screen was on top, until `Escape` and `Enter` are up again. The press
+    /// that closed the child screen must not also close or activate something in our screen.
+    pub wait_key_release: bool
     /// Mod ID awaiting deferred `Ui.last_config_open_status()` check (empty when idle).
     pub pending_config_mod_id: str
     /// Pending view to open once `ChatScreen` finishes closing (never persisted).
@@ -137,6 +140,7 @@ pub fn live_state_new() -> LiveState {
         active_view: .None
         return_to_mods: false
         was_suspended: false
+        wait_key_release: false
         pending_config_mod_id: ""
         pending_view: .None
         pending_ticks: 0u8
@@ -366,6 +370,7 @@ priv fn activate_already_open_view(mut st: LiveState, target: ActiveView) needs 
     st.active_view = target
     st.return_to_mods = false
     st.was_suspended = false
+    st.wait_key_release = false
     st.pending_config_mod_id = ""
     st.pending_view = .None
     st.pending_ticks = 0u8
@@ -405,6 +410,7 @@ priv fn close_all_and_save(mut st: LiveState, call_close: bool) needs { marrow.U
     st.active_view = .None
     st.return_to_mods = false
     st.was_suspended = false
+    st.wait_key_release = false
     st.pending_config_mod_id = ""
     st.pending_view = .None
     st.pending_ticks = 0u8
@@ -499,6 +505,15 @@ priv fn drain_menu_actions(mut st: LiveState) needs { marrow.Core, marrow.Ui, ma
     }
 }
 
+priv fn mark_suspended(mut st: LiveState) {
+    st.was_suspended = true
+    st.wait_key_release = true
+}
+
+priv fn close_key_active(code: u32) -> bool needs { marrow.Input } {
+    marrow.Input.key_down(code) || marrow.Input.key_just_pressed(code)
+}
+
 priv fn handle_resume_if_needed(mut st: LiveState) needs { marrow.Core, marrow.Ui, marrow.Assets } {
     if !st.was_suspended {
         return
@@ -553,6 +568,7 @@ pub fn on_init() needs { marrow.Core, marrow.Save, marrow.Assets, marrow.Ui } {
     sl[0u64].active_view = .None
     sl[0u64].return_to_mods = false
     sl[0u64].was_suspended = false
+    sl[0u64].wait_key_release = false
     sl[0u64].pending_config_mod_id = ""
     sl[0u64].pending_view = .None
     sl[0u64].pending_ticks = 0u8
@@ -716,7 +732,7 @@ pub fn on_client_tick() needs { marrow.Core, marrow.Input, marrow.Ui, marrow.Sav
 
     if sl[0u64].active_view != .None {
         if marrow.Ui.is_screen_suspended() {
-            sl[0u64].was_suspended = true
+            mark_suspended(mut sl[0u64])
             return
         }
         if screen_is_ours() {
@@ -753,6 +769,10 @@ pub fn on_input() needs { marrow.Core, marrow.Input, marrow.Ui, marrow.Save } {
 
     if sl[0u64].active_view == .None || marrow.Ui.is_screen_suspended() || !screen_is_ours() {
         sl[0u64].keys = key_latch_empty()
+        return
+    }
+    if sl[0u64].wait_key_release {
+        // `on_hud_2d` clears this in the first frame with both keys up.
         return
     }
 
@@ -843,7 +863,7 @@ pub fn on_hud_2d() needs { marrow.Core, marrow.Input, marrow.Ui, marrow.Save, ma
         return
     }
     if marrow.Ui.is_screen_suspended() {
-        sl[0u64].was_suspended = true
+        mark_suspended(mut sl[0u64])
         return
     }
     if !screen_is_ours() {
@@ -851,6 +871,12 @@ pub fn on_hud_2d() needs { marrow.Core, marrow.Input, marrow.Ui, marrow.Save, ma
         return
     }
     handle_resume_if_needed(mut sl[0u64])
+    if sl[0u64].wait_key_release
+        && !close_key_active(marrow.KEY_ESCAPE)
+        && !close_key_active(marrow.KEY_ENTER)
+    {
+        sl[0u64].wait_key_release = false
+    }
 
     let shift_down: bool = (marrow.Input.mods_mask() & marrow.MOD_SHIFT) != 0u8
         || marrow.Input.key_down(marrow.KEY_LEFT_SHIFT)
