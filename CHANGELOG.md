@@ -2,6 +2,22 @@
 
 All notable changes to the unofficial Marrow port of Mod Menu are documented here.
 
+## 2026-12-31 v0.0.3
+
+### Commands
+
+#### Improvements
+
+- `/modmenu` now offers its subcommands (`open`, `config`, `reload`, `reset`, `status`, `help`) while you type. ([#5](https://github.com/MarrowMC/modmenu/pull/5))
+
+### Menus and Navigation
+
+#### Bug fixes
+
+- A short press of `Escape` in a screen opened from Mod Menu, such as Minecraft's options, goes back to Mod Menu instead of closing it too. ([#6](https://github.com/MarrowMC/modmenu/pull/6))
+
+**Full Changelog**: https://github.com/MarrowMC/modmenu/compare/v0.0.2...v0.0.3
+
 ## 2026-12-26 v0.0.2
 
 ### Highlights
