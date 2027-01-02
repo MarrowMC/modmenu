@@ -555,9 +555,19 @@ priv fn send_local_msg(msg: str) needs { marrow.Core, marrow.Ui } {
     marrow.Core.log(.Info, msg)
 }
 
+/// Returns `true` when the host exposes the client `Ui` and `Assets` services.
+/// Dedicated servers omit `CALLER_CAP_UI`, where calling `marrow.Ui` traps in `VtableInvoker`.
+priv fn has_client_ui() -> bool needs { marrow.Core } {
+    let caps: u64 = marrow.Core.host_caps_mask()
+    (caps & marrow.CALLER_CAP_UI) != 0u64 && (caps & marrow.CALLER_CAP_ASSETS) != 0u64
+}
+
 /// Initializes Mod Menu, loads `config/modmenu.bcfg`, builds the live `MCAT` catalog,
 /// and registers the `TitleScreen` and `PauseScreen` Mods buttons and version suffix.
 pub fn on_init() needs { marrow.Core, marrow.Save, marrow.Assets, marrow.Ui } {
+    if !has_client_ui() {
+        return
+    }
     let .Some(lease) = claim_live_state() else {
         return
     }
@@ -582,10 +592,11 @@ pub fn on_init() needs { marrow.Core, marrow.Save, marrow.Assets, marrow.Ui } {
 
 /// Flushes unsaved config, clears menu buttons and session-only UI state, and drops the state box.
 pub fn on_shutdown() needs { marrow.Core, marrow.Save, marrow.Ui } {
+    let can_ui: bool = (marrow.Core.host_caps_mask() & marrow.CALLER_CAP_UI) != 0u64
     match marrow.state_try_claim<std.Box<LiveState>>() {
         .Ready { lease } => {
             let sl: [LiveState] = std.Box.view_of_mut<LiveState>(mut lease.value)
-            if sl[0u64].active_view != .None {
+            if can_ui && sl[0u64].active_view != .None {
                 close_all_and_save(mut sl[0u64], true)
             } else if sl[0u64].config_dirty {
                 config_save(sl[0u64].config)
@@ -593,9 +604,11 @@ pub fn on_shutdown() needs { marrow.Core, marrow.Save, marrow.Ui } {
             }
             sl[0u64].pending_view = .None
             sl[0u64].pending_ticks = 0u8
-            let _ct: bool = marrow.Ui.clear_menu_button(prim.id_hash_full(MENU_BTN_TITLE_ID))
-            let _cp: bool = marrow.Ui.clear_menu_button(prim.id_hash_full(MENU_BTN_PAUSE_ID))
-            let _cs: bool = marrow.Ui.set_title_version_suffix("")
+            if can_ui {
+                let _ct: bool = marrow.Ui.clear_menu_button(prim.id_hash_full(MENU_BTN_TITLE_ID))
+                let _cp: bool = marrow.Ui.clear_menu_button(prim.id_hash_full(MENU_BTN_PAUSE_ID))
+                let _cs: bool = marrow.Ui.set_title_version_suffix("")
+            }
             marrow.state_release<std.Box<LiveState>>(move lease)
         },
         .Missing => {},
@@ -606,6 +619,9 @@ pub fn on_shutdown() needs { marrow.Core, marrow.Save, marrow.Ui } {
 
 /// Reloads `config/modmenu.bcfg`, localized labels, live catalog, and vanilla menu buttons.
 pub fn on_config_reload() needs { marrow.Core, marrow.Save, marrow.Assets, marrow.Ui } {
+    if !has_client_ui() {
+        return
+    }
     let .Some(lease) = claim_live_state() else {
         return
     }

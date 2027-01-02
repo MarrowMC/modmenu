@@ -695,3 +695,67 @@ test "simhost_resolve_link_label_fallbacks" {
         assert resolve_link_label("") == ""
     }
 }
+
+test "simhost_dedicated_server_skips_client_services" {
+    let s: std.sync.Shared<std.sync.Mutex<marrow.SimState>> = marrow.sim_new()
+    defer marrow.sim_close(move s)
+
+    // Match runtime RT_SVC_DEDICATED_SERVER_MASK (0x1879D): Core, Assets, Save present; Ui/Input/Gpu absent.
+    let ded_mask: u64 = 0x1879Du64
+    let full_mask: u64 = std.sync.Shared.with_mutex<marrow.SimState, u64>(s, |mut st: marrow.SimState| -> u64 {
+        let prev: u64 = st.host_caps_mask
+        st.host_caps_mask = ded_mask
+        prev
+    })
+
+    provide { marrow.SimHost(s) } {
+        // Dedicated server lifecycle hooks must not call Ui or register menu chrome / default config.
+        on_init()
+        on_config_reload()
+        on_shutdown()
+        let empty_on_srv: bool = std.sync.Shared.with_mutex<marrow.SimState, bool>(s, |mut st: marrow.SimState| -> bool {
+            st.screen_meta.menu_buttons.is_empty() && st.screen_meta.title_version_suffix.is_empty()
+        })
+        assert empty_on_srv
+
+        // Also skip when Assets is absent even if Ui is set.
+        std.sync.Shared.with_mutex<marrow.SimState, ()>(s, |mut st: marrow.SimState| {
+            st.host_caps_mask = full_mask & (std.u64.MAX ^ marrow.CALLER_CAP_ASSETS)
+        })
+        on_init()
+        on_config_reload()
+        let empty_no_assets: bool = std.sync.Shared.with_mutex<marrow.SimState, bool>(s, |mut st: marrow.SimState| -> bool {
+            st.screen_meta.menu_buttons.is_empty() && st.screen_meta.title_version_suffix.is_empty()
+        })
+        assert empty_no_assets
+
+        // If state was initialized on a client and Ui is later absent on shutdown, on_shutdown must not call Ui.
+        std.sync.Shared.with_mutex<marrow.SimState, ()>(s, |mut st: marrow.SimState| {
+            st.host_caps_mask = full_mask
+        })
+        on_init()
+        let btn_cnt: u64 = std.sync.Shared.with_mutex<marrow.SimState, u64>(s, |mut st: marrow.SimState| -> u64 {
+            st.screen_meta.menu_buttons.len()
+        })
+        assert btn_cnt > 0u64
+        std.sync.Shared.with_mutex<marrow.SimState, ()>(s, |mut st: marrow.SimState| {
+            st.host_caps_mask = ded_mask
+        })
+        on_shutdown()
+        let kept_cnt: u64 = std.sync.Shared.with_mutex<marrow.SimState, u64>(s, |mut st: marrow.SimState| -> u64 {
+            st.screen_meta.menu_buttons.len()
+        })
+        assert kept_cnt == btn_cnt
+
+        // With full client caps, on_init + on_shutdown still registers and clears menu chrome.
+        std.sync.Shared.with_mutex<marrow.SimState, ()>(s, |mut st: marrow.SimState| {
+            st.host_caps_mask = full_mask
+        })
+        on_init()
+        on_shutdown()
+        let cleared: bool = std.sync.Shared.with_mutex<marrow.SimState, bool>(s, |mut st: marrow.SimState| -> bool {
+            st.screen_meta.menu_buttons.is_empty() && st.screen_meta.title_version_suffix.is_empty()
+        })
+        assert cleared
+    }
+}
